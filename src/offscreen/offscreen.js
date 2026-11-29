@@ -12,7 +12,7 @@ function progress(reqId, pct, stage) {
 
 async function fetchBytes(url, onProgress) {
   const r = await fetch(url, { credentials: 'omit' });
-  if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status} for ${url.split('?')[0]}`), { status: r.status });
   const total = Number(r.headers.get('content-length')) || 0;
   onProgress?.(0, total);
   if (!r.body) return new Uint8Array(await r.arrayBuffer());

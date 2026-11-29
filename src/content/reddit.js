@@ -138,6 +138,12 @@
     if (areaName !== 'local') return;
     let touched = false;
     for (const [k, ch] of Object.entries(changes)) {
+      // A failure retried or cleared from the popup: drop the red state here too.
+      if (k.startsWith('f:') && !ch.newValue) {
+        const key = k.slice(2);
+        if (keyState.get(key)?.state === 'error') { keyState.delete(key); touched = true; }
+        continue;
+      }
       if (!k.startsWith('h:')) continue;
       const key = k.slice(2);
       if (ch.newValue) saved.set(key, true);
@@ -187,12 +193,10 @@
   function activate(post, id, mediaEl) {
     cancelHide();
     if (cur && cur.post === post) { cur.mediaEl = mediaEl; return; }
-    cur = { post, id, mediaEl, item: null };
-    // Link/text posts often have a big preview image but nothing to download:
-    // wait for the post data before showing anything for those.
-    const deferShow = /^(link|text|self)$/i.test(post.getAttribute('post-type') || '') && !resolved.has(id);
-    renderPill();
-    if (deferShow) ui.pill.hide(); else ui.pill.show();
+    cur = { post, id, mediaEl, item: null, content: null, contentT: 0 };
+    renderPill(); // shows a spinner until the post data is in
+    placePill();  // position before revealing, so it never flashes elsewhere
+    ui.pill.show();
     follow();
     const c = cur;
     resolve(id)
@@ -200,9 +204,92 @@
         if (!data.items.length) { if (cur === c) hidePill(true); return; }
         c.item = visibleItem(c.mediaEl, data.items);
         await refreshSaved(data.items.map((i) => i.key));
-        if (cur === c) { renderPill(); ui.pill.show(); }
+        if (cur === c) renderPill();
       })
       .catch((err) => { c.error = err; if (cur === c) renderPill(); });
+  }
+
+  const rectOf = (l, t, r, b) => ({ left: l, top: t, right: r, bottom: b, width: r - l, height: b - t });
+  function intersect(a, b) {
+    const l = Math.max(a.left, b.left), t = Math.max(a.top, b.top), r = Math.min(a.right, b.right), bt = Math.min(a.bottom, b.bottom);
+    return r - l > 0 && bt - t > 0 ? rectOf(l, t, r, bt) : null;
+  }
+
+  // The area where media can actually be seen: the media box, clipped to the post card
+  // (gallery tracks can be much wider than the card, with off-screen slides).
+  function clipRect() {
+    const b = cur.mediaEl.getBoundingClientRect();
+    return intersect(b, cur.post.getBoundingClientRect()) || b;
+  }
+
+  // Reddit wraps media in a box that also holds a blurred backdrop and
+  // letterbox bars. Find the element actually showing the picture.
+  function pickContentEl(box, clip) {
+    if (box.localName === 'iframe' || box.localName === 'video') return box;
+    const els = deepQueryAll(box, 'img, video, iframe');
+    if (box.matches('img')) els.push(box);
+    let best = null, bestA = 0;
+    for (const el of els) {
+      const v = intersect(el.getBoundingClientRect(), clip);
+      const vis = v ? v.width * v.height : 0;
+      if (vis < 40 * 40) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || +cs.opacity === 0) continue;
+      if (/blur\(/.test(cs.filter) || /blur/i.test(el.className?.baseVal ?? el.className ?? '') ||
+          /blur\(/.test(getComputedStyle(el.parentElement || el).filter)) continue;
+      if (vis > bestA) { best = el; bestA = vis; }
+    }
+    return best;
+  }
+
+  // Where the picture is drawn inside its element (object-fit letterboxing), unclipped.
+  function drawnRect(el) {
+    const r = el.getBoundingClientRect();
+    const iw = el.videoWidth || el.naturalWidth, ih = el.videoHeight || el.naturalHeight;
+    if (iw && ih && r.width && r.height) {
+      const fit = getComputedStyle(el).objectFit;
+      if (el.localName === 'video' ? fit !== 'fill' && fit !== 'cover' : fit === 'contain' || fit === 'scale-down') {
+        const s = Math.min(r.width / iw, r.height / ih, fit === 'scale-down' ? 1 : Infinity);
+        const w = iw * s, h = ih * s;
+        const l = r.left + (r.width - w) / 2, t = r.top + (r.height - h) / 2;
+        return rectOf(l, t, l + w, t + h);
+      }
+    }
+    return rectOf(r.left, r.top, r.right, r.bottom);
+  }
+
+  // Anchor the button to the top-left (or top-right) corner of the picture on screen.
+  // While a gallery slides, the picture is only partly in view: keep the last position
+  // until the new picture has settled, then glide to its corner.
+  function placePill() {
+    if (!cur) return null;
+    const clip = clipRect();
+    const now = performance.now();
+    if (!cur.content || !cur.content.isConnected || now - cur.contentT > 120) {
+      cur.content = pickContentEl(cur.mediaEl, clip);
+      cur.contentT = now;
+    }
+    let animate = false;
+    if (cur.content) {
+      const full = drawnRect(cur.content);
+      const vis = intersect(full, clip);
+      const settled = vis &&
+        vis.width >= Math.min(full.width, clip.width) - 2 &&
+        vis.height >= Math.min(full.height, clip.height) - 2;
+      if (settled && vis.width >= 40 && vis.height >= 30) {
+        const a = { dl: vis.left - clip.left, dt: vis.top - clip.top, dr: clip.right - vis.right, db: clip.bottom - vis.bottom };
+        const p = cur.anchor;
+        if (!p || Math.abs(p.dl - a.dl) > 1 || Math.abs(p.dt - a.dt) > 1 || Math.abs(p.dr - a.dr) > 1 || Math.abs(p.db - a.db) > 1) {
+          animate = !!p && cur.anchorSize === `${Math.round(clip.width)}x${Math.round(clip.height)}`;
+          cur.anchor = a;
+        }
+        cur.anchorSize = `${Math.round(clip.width)}x${Math.round(clip.height)}`;
+      }
+    }
+    const a = cur.anchor;
+    const r = a ? rectOf(clip.left + a.dl, clip.top + a.dt, clip.right - a.dr, clip.bottom - a.db) : clip;
+    ui.pill.place(r, settings.hoverCorner, topInset(), animate);
+    return r;
   }
 
   function follow() {
@@ -212,8 +299,8 @@
       const el = cur.mediaEl;
       const r = el.getBoundingClientRect();
       if (!el.isConnected || area(r) === 0) return hidePill(true);
-      ui.pill.place(r, settings.hoverCorner, topInset());
-      if (!inside(pointer.x, pointer.y, r, 4) && !pointer.path.some((n) => ui.pill.isHost(n))) scheduleHide();
+      placePill();
+      if (!inside(pointer.x, pointer.y, clipRect(), 4) && !pointer.path.some((n) => ui.pill.isHost(n))) scheduleHide();
       const data = resolved.get(cur.id);
       if (data && data.items.length > 1 && performance.now() - lastIdxCheck > 200) {
         lastIdxCheck = performance.now();
@@ -247,14 +334,16 @@
     if (cur.error) {
       btns.push({ id: 'retry', icon: 'download', label: 'Retry', state: 'error', title: `Couldn't load this post: ${cur.error.message || cur.error}` });
     } else if (!data) {
-      btns.push({ id: 'one', icon: 'download', label: 'Save', state: 'idle', title: 'Download' });
+      btns.push({ id: 'one', icon: 'download', label: '', state: 'loading', title: 'Loading post…' });
     } else {
       const items = data.items;
       const it = cur.item || items[0];
       const s = stateOf(it.key);
       const kindLabel = KIND_LABEL[it.kind] || 'Media';
       const label = items.length > 1 ? `${it.index}/${items.length}` : kindLabel;
-      const one = { id: 'one', icon: it.kind, state: s.state, label };
+      // Fixed label width so the pill doesn't change size as you swipe or as progress ticks.
+      const minCh = items.length > 1 ? String(items.length).length * 2 + 1 : 4;
+      const one = { id: 'one', icon: it.kind, state: s.state, label, minCh };
       if (s.state === 'busy') { one.label = pctLabel(s); one.title = s.stage || 'Downloading…'; }
       else if (s.state === 'saved') { one.label = items.length > 1 ? label : 'Saved'; one.title = 'Already downloaded. Click to show in folder.'; }
       else if (s.state === 'done') { one.label = items.length > 1 ? label : 'Saved'; one.title = 'Downloaded. Click to show in folder.'; }
@@ -266,21 +355,62 @@
         const states = items.map((i) => stateOf(i.key));
         const busy = states.filter((x) => x.state === 'busy');
         const have = states.filter((x) => x.state === 'saved' || x.state === 'done').length;
-        const all = { id: 'all', icon: 'stack', state: 'idle', label: `All ${items.length}` };
+        const failed = states.filter((x) => x.state === 'error').length;
+        const all = { id: 'all', icon: 'stack', state: 'idle', label: `All ${items.length}`, minCh: 6 };
         if (busy.length) {
           const pct = states.reduce((a, x) => a + (x.state === 'busy' ? (x.pct || 0) : x.state === 'idle' ? 0 : 1), 0) / items.length;
           Object.assign(all, { state: 'busy', pct, label: `${Math.round(pct * 100)}%`, title: `Downloading ${busy.length} of ${items.length}…` });
         } else if (have === items.length) {
-          Object.assign(all, { state: 'saved', label: 'All saved', title: 'Every item in this post is already downloaded' });
+          Object.assign(all, { state: 'saved', label: 'All', title: 'Every item in this post is already downloaded' });
         } else {
-          all.title = have ? `Download the ${items.length - have} items not saved yet (${have} already saved)` : `Download all ${items.length} items`;
-          if (have) all.label = `All ${items.length} · ${items.length - have} new`;
+          all.title = `Download the ${items.length - have} item${items.length - have > 1 ? 's' : ''} not saved yet` +
+            (have ? ` (${have} already saved)` : '') + (failed ? `, retrying ${failed} that failed` : '');
         }
         btns.push(all);
+        btns.push({ id: 'more', icon: 'more', state: 'idle', label: '', title: 'Show every item in this post' });
       }
     }
     ui.pill.render(btns);
+    renderGrid(data);
   }
+
+  function renderGrid(data) {
+    if (!cur || !data || data.items.length < 2) return ui.grid.render(null);
+    const items = data.items;
+    const cnt = { saved: 0, error: 0, busy: 0 };
+    const cells = items.map((it) => {
+      const s = stateOf(it.key);
+      const state = s.state === 'loading' ? 'idle' : s.state;
+      if (state === 'saved' || state === 'done') cnt.saved++;
+      else if (state === 'error') cnt.error++;
+      else if (state === 'busy') cnt.busy++;
+      const word = KIND_LABEL[it.kind] || 'Item';
+      const title = `${it.index}. ${word}: ` + (
+        state === 'saved' || state === 'done' ? 'downloaded (click to show in folder)'
+          : state === 'error' ? `failed: ${s.reason || 'unknown error'} (click to retry)`
+          : state === 'busy' ? (s.stage || 'downloading…')
+          : 'click to download');
+      return { key: it.key, index: it.index, thumb: it.thumb, kind: it.kind, state, pct: s.pct, current: it === cur.item, title };
+    });
+    const parts = [];
+    if (cnt.saved) parts.push(`<span class="ok">${cnt.saved} saved</span>`);
+    if (cnt.error) parts.push(`<span class="bad">${cnt.error} failed</span>`);
+    if (cnt.busy) parts.push(`${cnt.busy} downloading`);
+    const left = items.length - cnt.saved - cnt.busy;
+    if (left && !cnt.busy) parts.push(`${left} to go`);
+    ui.grid.render({ title: `${items.length} items`, summaryHtml: parts.join(' · '), items: cells });
+  }
+
+  ui.grid.onClick = async (key) => {
+    const c = cur;
+    const data = c && resolved.get(c.id);
+    const it = data?.items.find((i) => i.key === key);
+    if (!it) return;
+    const s = stateOf(key).state;
+    if (s === 'busy') return;
+    if (s === 'saved' || s === 'done') return reveal(key, data, [it]);
+    startJob(data, [it], { origin: 'grid' });
+  };
 
   ui.pill.onClick = async (id) => {
     const c = cur;
@@ -385,8 +515,7 @@
           keyState.set(k, { state: 'error', reason: m.reason });
           saved.delete(k);
           job?.results.set(k, 'error');
-          job?.errors.push(m.reason);
-          setTimeout(() => { if (keyState.get(k)?.state === 'error') { keyState.delete(k); queueRender(); } }, 6000);
+          job?.errors.push(m.reason); // stays failed (red) until retried
           break;
         case 'warn':
           job?.warnings.push(m.message);

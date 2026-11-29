@@ -11,7 +11,7 @@ svg { display: block; }
 
 /* ---------- pill ---------- */
 .pill { position: fixed; top: 0; left: 0; display: flex; align-items: center; gap: 2px; padding: 3px;
-  border-radius: 999px; background: rgba(16, 16, 20, .74);
+  border-radius: 999px; background: rgba(16, 16, 20, .6);
   -webkit-backdrop-filter: blur(12px) saturate(1.5); backdrop-filter: blur(12px) saturate(1.5);
   border: 1px solid rgba(255, 255, 255, .14);
   box-shadow: 0 8px 24px rgba(0, 0, 0, .32), 0 1px 2px rgba(0, 0, 0, .35);
@@ -30,10 +30,62 @@ svg { display: block; }
 .btn[data-state="error"] { color: #fca5a5; }
 .btn .ico { width: 16px; height: 16px; flex: none; }
 .btn[data-state="done"] .ico { animation: pop .35s cubic-bezier(.2, .9, .3, 1.4); }
+.btn[data-state="error"] .ico { animation: shake .4s ease; }
+.btn .lab { display: inline-block; text-align: center; }
+.btn[data-id="more"][aria-expanded="true"] { background: rgba(255, 255, 255, .18); }
+.btn.icon-only { width: 28px; padding: 0; justify-content: center; }
 .sep { width: 1px; height: 16px; background: rgba(255, 255, 255, .18); flex: none; }
 .ring .track { stroke: rgba(255, 255, 255, .22); }
 .ring .bar { stroke: #ff6a33; transition: stroke-dashoffset .25s ease; }
 .spin { animation: spin .8s linear infinite; transform-origin: 50% 50%; }
+
+/* ---------- media grid ---------- */
+.grid { position: fixed; top: 0; left: 0; padding: 10px; border-radius: 16px; background: rgba(16, 16, 20, .62);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5); backdrop-filter: blur(16px) saturate(1.5);
+  border: 1px solid rgba(255, 255, 255, .14); box-shadow: 0 14px 36px rgba(0, 0, 0, .4), 0 2px 6px rgba(0, 0, 0, .3);
+  pointer-events: none; opacity: 0; visibility: hidden; transform-origin: var(--ox, left) top;
+  transition: opacity .14s ease, visibility 0s linear .14s; }
+.grid.on { pointer-events: auto; opacity: 1; visibility: visible; transition: opacity .14s ease; animation: gin .2s cubic-bezier(.2, .9, .3, 1.15); }
+.g-head { display: flex; justify-content: space-between; gap: 12px; margin: 0 2px 8px; font: 650 12px/1.2 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: rgba(255, 255, 255, .92); }
+.g-sum { font-weight: 500; color: rgba(255, 255, 255, .62); white-space: nowrap; }
+.g-sum .ok { color: #4ade80; } .g-sum .bad { color: #f87171; }
+.cells { display: grid; grid-template-columns: repeat(var(--cols), var(--cell)); gap: 6px; }
+.cell { all: unset; box-sizing: border-box; position: relative; width: var(--cell); height: var(--cell); border-radius: 10px; overflow: hidden;
+  cursor: pointer; background: rgba(255, 255, 255, .08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1);
+  transition: transform .1s ease, box-shadow .15s ease; }
+.grid.on .cell { animation: cin .22s ease backwards; animation-delay: calc(var(--i) * 18ms); }
+.cell:hover { transform: translateY(-1px); }
+.cell:active { transform: scale(.95); }
+.cell:focus-visible { outline: 2px solid #ff6a33; outline-offset: 2px; }
+.cell img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: filter .15s ease; }
+.cell .ph { position: absolute; inset: 0; display: grid; place-items: center; color: rgba(255, 255, 255, .5); }
+.cell .ph .ico { width: 20px; height: 20px; }
+.cell::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top, rgba(0, 0, 0, .55), transparent 55%); pointer-events: none; }
+.num { position: absolute; left: 5px; bottom: 4px; z-index: 1; font: 750 12.5px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, .8); font-variant-numeric: tabular-nums; }
+.mark { position: absolute; top: 4px; right: 4px; z-index: 1; width: 18px; height: 18px; border-radius: 50%; display: none; place-items: center; color: #fff; }
+.mark .ico { width: 12px; height: 12px; }
+.hov { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; opacity: 0; transition: opacity .12s ease; background: rgba(0, 0, 0, .35); }
+.hov:empty { display: none; }
+.hov .ico { width: 20px; height: 20px; }
+.cell:hover .hov { opacity: 1; }
+.cell .cring { position: absolute; inset: 0; z-index: 1; display: none; place-items: center; }
+.cell .cring .ico { width: 24px; height: 24px; }
+.cell[data-current="true"] { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .9); }
+.cell[data-state="saved"], .cell[data-state="done"] { box-shadow: inset 0 0 0 2px #22c55e; }
+.cell[data-state="saved"] .num, .cell[data-state="done"] .num { color: #4ade80; }
+.cell[data-state="saved"] .mark, .cell[data-state="done"] .mark { display: grid; background: #16a34a; }
+.cell[data-state="error"] { box-shadow: inset 0 0 0 2px #ef4444; }
+.cell[data-state="error"] .num { color: #f87171; }
+.cell[data-state="error"] .mark { display: grid; background: #dc2626; }
+.cell[data-state="error"] img { filter: grayscale(.6) brightness(.8); }
+.cell[data-state="busy"] { cursor: progress; }
+.cell[data-state="busy"] img { filter: brightness(.45); }
+.cell[data-state="busy"] .cring { display: grid; }
+.cell[data-state="busy"] .hov { display: none; }
+.cell.flash .mark { animation: pop .4s cubic-bezier(.2, .9, .3, 1.6); }
+.cell.flash::before { content: ""; position: absolute; inset: 0; z-index: 2; border-radius: 10px; box-shadow: inset 0 0 0 2px #4ade80; animation: pulse .6s ease-out forwards; pointer-events: none; }
+.grid.on .cell.shake, .cell.shake { animation: shake .4s ease; animation-delay: 0s; }
 
 /* ---------- toasts ---------- */
 .toasts { position: fixed; left: 20px; bottom: 20px; display: flex; flex-direction: column-reverse; gap: 10px;
@@ -73,6 +125,10 @@ svg { display: block; }
 @keyframes pop { 0% { transform: scale(.4); } 100% { transform: scale(1); } }
 @keyframes tin { from { opacity: 0; transform: translateY(12px) scale(.97); } to { opacity: 1; transform: none; } }
 @keyframes tout { to { opacity: 0; transform: translateY(6px) scale(.97); } }
+@keyframes shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-3px); } 40% { transform: translateX(3px); } 60% { transform: translateX(-2px); } 80% { transform: translateX(2px); } }
+@keyframes gin { from { opacity: 0; transform: translateY(-4px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes cin { from { opacity: 0; transform: scale(.85); } to { opacity: 1; transform: none; } }
+@keyframes pulse { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(1.25); } }
 @keyframes indet { 0% { transform: translateX(-100%); } 100% { transform: translateX(290%); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 `;
@@ -87,6 +143,9 @@ svg { display: block; }
     check: `<svg class="ico" viewBox="0 0 24 24" ${P} stroke-width="2.4"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>`,
     alert: `<svg class="ico" viewBox="0 0 24 24" ${P}><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5h.01"/></svg>`,
     warn: `<svg class="ico" viewBox="0 0 24 24" ${P}><path d="M12 8v5"/><path d="M12 16.5h.01"/><path d="M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>`,
+    more: `<svg class="ico" viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18" cy="12" r="1.8"/></svg>`,
+    cross: `<svg class="ico" viewBox="0 0 24 24" ${P} stroke-width="3"><path d="M7 7l10 10M17 7 7 17"/></svg>`,
+    retry: `<svg class="ico" viewBox="0 0 24 24" ${P}><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4.5V11h-6.5"/></svg>`,
     x: `<svg viewBox="0 0 24 24" width="14" height="14" ${P}><path d="M6 6l12 12M18 6 6 18"/></svg>`,
   };
   const ring = (pct) => {
@@ -99,19 +158,43 @@ svg { display: block; }
   };
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  let host, shadow, layer, pillEl, toastsEl;
+  let host, shadow, layer, pillEl, toastsEl, gridEl;
   function mount() {
     if (host?.isConnected) return;
     host = document.createElement('rmd-ui');
     shadow = host.attachShadow({ mode: 'closed' });
-    shadow.innerHTML = `<style>${CSS}</style><div class="layer"><div class="pill" role="toolbar" aria-label="Download media"></div><div class="toasts" role="status" aria-live="polite"></div></div>`;
+    shadow.innerHTML = `<style>${CSS}</style><div class="layer"><div class="pill" role="toolbar" aria-label="Download media"></div><div class="grid" role="group" aria-label="Media in this post"><div class="g-head"><span class="g-title"></span><span class="g-sum"></span></div><div class="cells"></div></div><div class="toasts" role="status" aria-live="polite"></div></div>`;
     layer = shadow.querySelector('.layer');
     pillEl = shadow.querySelector('.pill');
     toastsEl = shadow.querySelector('.toasts');
+    gridEl = shadow.querySelector('.grid');
+    gridEl.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const c = e.target.closest('.cell');
+      if (c && grid.onClick) grid.onClick(c.dataset.key, e);
+    });
+    // Open on hovering the "more" button; stay open while the pointer is over the pill or the grid.
+    pillEl.addEventListener('pointerover', (e) => {
+      if (e.target.closest('.btn[data-id="more"]')) grid.setOpen(true);
+      else grid.cancelClose();
+    });
+    gridEl.addEventListener('pointerenter', () => grid.cancelClose());
+    const leave = (e) => {
+      const to = e.relatedTarget;
+      if (to && (pillEl.contains(to) || gridEl.contains(to))) return;
+      grid.scheduleClose();
+    };
+    pillEl.addEventListener('pointerleave', leave);
+    gridEl.addEventListener('pointerleave', leave);
+    for (const t of ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'dblclick', 'contextmenu']) {
+      gridEl.addEventListener(t, (e) => e.stopPropagation());
+    }
     pillEl.addEventListener('click', (e) => {
       const b = e.target.closest('.btn');
       e.preventDefault();
       e.stopPropagation();
+      if (b?.dataset.id === 'more') { grid.setOpen(!grid.open); return; }
       if (b && pill.onClick) pill.onClick(b.dataset.id, e);
     });
     for (const t of ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'dblclick', 'contextmenu']) {
@@ -134,12 +217,17 @@ svg { display: block; }
           : b.state === 'error' ? ICONS.alert
           : ICONS[b.icon] || ICONS.download;
         return (i ? '<span class="sep"></span>' : '') +
-          `<button class="btn" data-id="${esc(b.id)}" data-state="${esc(b.state)}" title="${esc(b.title || '')}" aria-label="${esc(b.title || b.label)}">${icon}<span>${esc(b.label)}</span></button>`;
+          `<button class="btn${b.label ? '' : ' icon-only'}" data-id="${esc(b.id)}" data-state="${esc(b.state)}" title="${esc(b.title || '')}" aria-label="${esc(b.title || b.label)}"${b.id === 'more' ? ` aria-expanded="${grid.open}"` : ''}>${icon}${b.label ? `<span class="lab"${b.minCh ? ` style="min-width:${b.minCh}ch"` : ''}>${esc(b.label)}</span>` : ''}</button>`;
       }).join('');
       if (html !== this.lastHtml) { pillEl.innerHTML = html; this.lastHtml = html; }
     },
-    place(rect, corner, topInset) {
+    place(rect, corner, topInset, animate) {
       if (!pillEl) return;
+      if (animate) {
+        pillEl.style.transition = 'opacity .15s ease, transform .22s cubic-bezier(.2, .8, .3, 1)';
+        clearTimeout(this.glideT);
+        this.glideT = setTimeout(() => { pillEl.style.transition = ''; }, 260);
+      }
       const w = pillEl.offsetWidth || 120;
       const h = pillEl.offsetHeight || 34;
       const pad = 10;
@@ -149,9 +237,88 @@ svg { display: block; }
       y = Math.min(y, rect.bottom - h - pad);
       x = Math.max(6, Math.min(x, vw - w - 6));
       pillEl.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+      this.box = { x, y, w, h, corner };
+      grid.place();
     },
     show() { mount(); if (!this.visible) { pillEl.classList.add('on'); this.visible = true; } },
-    hide() { if (pillEl && this.visible) { pillEl.classList.remove('on'); this.visible = false; } },
+    hide() { if (pillEl && this.visible) { pillEl.classList.remove('on'); this.visible = false; } grid.setOpen(false); },
+  };
+
+  // ------------------------------------------------------------- media grid
+  const grid = {
+    onClick: null,
+    open: false,
+    keysSig: '',
+    hasModel: false,
+    closeTimer: 0,
+    setOpen(v) {
+      mount();
+      this.cancelClose();
+      v = !!v && this.hasModel;
+      if (v === this.open) return;
+      this.open = v;
+      gridEl.classList.toggle('on', v);
+      pillEl.querySelector('.btn[data-id="more"]')?.setAttribute('aria-expanded', String(v));
+      if (v) this.place();
+    },
+    scheduleClose() { if (!this.open) return; clearTimeout(this.closeTimer); this.closeTimer = setTimeout(() => this.setOpen(false), 220); },
+    cancelClose() { clearTimeout(this.closeTimer); },
+    /** model: {title, summaryHtml, items:[{key, index, thumb, kind, state, pct, current, title}]} or null */
+    render(model) {
+      mount();
+      this.hasModel = !!model;
+      if (!model) { this.setOpen(false); this.keysSig = ''; return; }
+      gridEl.querySelector('.g-title').textContent = model.title;
+      gridEl.querySelector('.g-sum').innerHTML = model.summaryHtml;
+      const box = gridEl.querySelector('.cells');
+      const n = model.items.length;
+      const cols = n <= 4 ? n : n <= 9 ? 3 : n <= 16 ? 4 : 5;
+      box.style.setProperty('--cols', cols);
+      box.style.setProperty('--cell', n <= 4 ? '64px' : n <= 9 ? '60px' : '54px');
+      const sig = model.items.map((i) => i.key).join('|');
+      if (sig !== this.keysSig) {
+        this.keysSig = sig;
+        box.innerHTML = model.items.map((it, i) =>
+          `<button class="cell" data-key="${esc(it.key)}" style="--i:${i}">` +
+          (it.thumb ? `<img src="${esc(it.thumb)}" alt="" loading="lazy" decoding="async">` : `<span class="ph">${ICONS[it.kind] || ICONS.image}</span>`) +
+          `<span class="hov"></span><span class="cring"></span><span class="mark"></span><span class="num">${it.index}</span></button>`).join('');
+        for (const img of box.querySelectorAll('img')) img.addEventListener('error', () => img.remove(), { once: true });
+      }
+      const cells = box.children;
+      model.items.forEach((it, i) => {
+        const c = cells[i];
+        const prev = c.dataset.state;
+        if (prev !== it.state) {
+          c.dataset.state = it.state;
+          c.querySelector('.mark').innerHTML = it.state === 'error' ? ICONS.cross : ICONS.check;
+          c.querySelector('.hov').innerHTML = it.state === 'error' ? ICONS.retry : it.state === 'saved' || it.state === 'done' ? '' : ICONS.download;
+          // Animate real transitions only, not the first paint.
+          if (prev && it.state === 'done') { c.classList.remove('flash'); void c.offsetWidth; c.classList.add('flash'); setTimeout(() => c.classList.remove('flash'), 700); }
+          if (prev && it.state === 'error') { c.classList.remove('shake'); void c.offsetWidth; c.classList.add('shake'); setTimeout(() => c.classList.remove('shake'), 450); }
+        }
+        if (it.state === 'busy') {
+          const r = ring(it.pct);
+          const cr = c.querySelector('.cring');
+          if (cr.dataset.sig !== r) { cr.innerHTML = r; cr.dataset.sig = r; }
+        }
+        c.dataset.current = String(!!it.current);
+        if (c.title !== it.title) { c.title = it.title; c.setAttribute('aria-label', it.title); }
+      });
+      if (this.open) this.place();
+    },
+    place() {
+      if (!gridEl || !this.open || !pill.box) return;
+      const { x, y, w, h, corner } = pill.box;
+      const gw = gridEl.offsetWidth, gh = gridEl.offsetHeight;
+      const vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
+      let gx = corner === 'top-right' ? x + w - gw : x;
+      let gy = y + h + 6;
+      if (gy + gh > vh - 8 && y - gh - 6 > 8) gy = y - gh - 6; // flip above when there's no room below
+      gx = Math.max(8, Math.min(gx, vw - gw - 8));
+      gridEl.style.setProperty('--ox', corner === 'top-right' ? 'right' : 'left');
+      gridEl.style.left = Math.round(gx) + 'px';
+      gridEl.style.top = Math.round(gy) + 'px';
+    },
   };
 
   // ------------------------------------------------------------- toasts
@@ -217,5 +384,5 @@ svg { display: block; }
     return api.update(opts);
   }
 
-  globalThis.RMD = Object.assign(globalThis.RMD || {}, { ui: { pill, toast, mount } });
+  globalThis.RMD = Object.assign(globalThis.RMD || {}, { ui: { pill, grid, toast, mount } });
 })();

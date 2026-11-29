@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "Reddit Media Downloader",
+  "short_name": "RMD",
+  "version": "0.1.0",
+  "description": "Download Reddit videos (with sound), GIFs, images, galleries and RedGIFs embeds. Hover button, right-click menu, no duplicates.",
+  "minimum_chrome_version": "116",
+  "permissions": ["downloads", "contextMenus", "storage", "unlimitedStorage", "offscreen"],
+  "host_permissions": [
+    "*://*.reddit.com/*",
+    "*://*.redd.it/*",
+    "*://*.redgifs.com/*",
+    "*://i.imgur.com/*"
+  ],
+  "background": { "service_worker": "src/background.js" },
+  "content_scripts": [
+    {
+      "matches": ["*://*.reddit.com/*"],
+      "js": ["src/shared/settings.js", "src/content/resolve.js", "src/content/ui.js", "src/content/reddit.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://*.redgifs.com/*"],
+      "js": ["src/content/redgifs-frame.js"],
+      "all_frames": true,
+      "run_at": "document_start"
+    }
+  ],
+  "options_ui": { "page": "src/options/options.html", "open_in_tab": true },
+  "action": {
+    "default_title": "Reddit Media Downloader: settings & history",
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png" }
+  },
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+}

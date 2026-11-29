@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reddit Media Downloader</title>
+  <link rel="icon" href="../../icons/icon32.png">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <header class="top">
+      <img src="../../icons/icon128.png" alt="" width="44" height="44">
+      <div>
+        <h1>Reddit Media Downloader</h1>
+        <p class="sub">Hover a post's media for the download button, or right-click it.</p>
+      </div>
+      <span id="savedFlag" class="flag" aria-live="polite"></span>
+    </header>
+
+    <section class="card">
+      <h2>Where files go</h2>
+      <label class="field">
+        <span class="lbl">Folder inside Downloads</span>
+        <input id="folder" type="text" spellcheck="false" placeholder="(Downloads root)">
+      </label>
+      <label class="field">
+        <span class="lbl">File name</span>
+        <input id="template" type="text" spellcheck="false">
+      </label>
+      <div class="chips" id="chips" aria-label="Insert a token"></div>
+      <div class="preview"><span class="muted">Preview</span><code id="preview"></code></div>
+      <p class="hint">Use <code>/</code> to make subfolders. Posts with several items get <code>_01</code>, <code>_02</code>… unless you place <code>{index}</code> yourself.</p>
+    </section>
+
+    <section class="card">
+      <h2>Duplicates</h2>
+      <label class="toggle">
+        <input id="preventDuplicates" type="checkbox">
+        <span class="sw" aria-hidden="true"></span>
+        <span><b>Don't download the same media twice</b><small>Remembers every video, GIF and image you save, including crossposts of the same file.</small></span>
+      </label>
+      <label class="toggle">
+        <input id="allowIfDeleted" type="checkbox">
+        <span class="sw" aria-hidden="true"></span>
+        <span><b>Allow again if I deleted the file</b><small>If the saved file no longer exists on disk, it can be downloaded again.</small></span>
+      </label>
+    </section>
+
+    <section class="card">
+      <h2>Behaviour</h2>
+      <label class="toggle">
+        <input id="hoverButton" type="checkbox">
+        <span class="sw" aria-hidden="true"></span>
+        <span><b>Show download button on hover</b><small>A small button appears over a post's media when you hover it.</small></span>
+      </label>
+      <div class="row">
+        <span class="lbl">Button position</span>
+        <div class="seg" role="radiogroup" data-key="hoverCorner">
+          <button type="button" data-v="top-left">Top left</button>
+          <button type="button" data-v="top-right">Top right</button>
+        </div>
+      </div>
+      <div class="row">
+        <span class="lbl">Animated gallery images</span>
+        <div class="seg" role="radiogroup" data-key="gifFormat">
+          <button type="button" data-v="gif">GIF</button>
+          <button type="button" data-v="mp4">MP4 (smaller)</button>
+        </div>
+      </div>
+      <label class="toggle">
+        <input id="saveAs" type="checkbox">
+        <span class="sw" aria-hidden="true"></span>
+        <span><b>Ask where to save each file</b><small>Shows the browser's Save As dialog every time.</small></span>
+      </label>
+    </section>
+
+    <section class="card">
+      <div class="h-row">
+        <h2>Download history <span id="hCount" class="count"></span></h2>
+        <div class="h-actions">
+          <button type="button" id="export" class="btn ghost">Export</button>
+          <button type="button" id="clear" class="btn danger">Clear all</button>
+        </div>
+      </div>
+      <input id="search" type="search" placeholder="Search by title, subreddit or file…" spellcheck="false">
+      <div id="confirm" class="confirm" hidden>
+        <span>Forget all <b id="cCount"></b> entries? Files on disk are not touched, but these items could be downloaded again.</span>
+        <button type="button" id="cYes" class="btn danger">Forget all</button>
+        <button type="button" id="cNo" class="btn ghost">Cancel</button>
+      </div>
+      <ul id="history" class="history"></ul>
+      <p id="empty" class="empty" hidden>Nothing downloaded yet.</p>
+      <button type="button" id="more" class="btn ghost more" hidden>Show more</button>
+    </section>
+  </main>
+  <script src="../shared/settings.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

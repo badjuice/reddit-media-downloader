@@ -13,7 +13,7 @@
     <aside class="side">
       <div class="brand">
         <img src="../../icons/icon128.png" alt="" width="36" height="36">
-        <div><b>Media Downloader</b><span class="ver" id="ver"></span></div>
+        <div><b>Reddit Media Downloader</b><span class="ver" id="ver"></span></div>
       </div>
       <nav class="nav" aria-label="Sections">
         <a href="#settings" data-page="settings" class="tone-blue">
@@ -99,12 +99,37 @@
         <section class="card tone-orange">
           <div class="card-h">
             <span class="tile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 9-6 1.5L10 20z"/></svg></span>
-            <div><h2>Behaviour</h2><p>The hover button and the save dialog</p></div>
+            <div><h2>Behaviour</h2><p>The hover button, marks on posts and the save dialog</p></div>
           </div>
+          <div class="row">
+            <span><b>Downloads at once</b><small>How many files download at the same time. The rest wait their turn. Useful for a whole page: fewer is gentler on a slow connection.</small></span>
+            <div class="seg" role="radiogroup" data-key="maxDownloads">
+              <button type="button" data-v="1" data-tip="One file at a time">1</button>
+              <button type="button" data-v="2" data-tip="Two at a time (default)">2</button>
+              <button type="button" data-v="3" data-tip="Three at a time">3</button>
+              <button type="button" data-v="4" data-tip="Four at a time">4</button>
+              <button type="button" data-v="5" data-tip="Five at a time">5</button>
+            </div>
+          </div>
+          <label class="toggle">
+            <input id="gifBar" type="checkbox">
+            <span class="sw" aria-hidden="true"></span>
+            <span><b>Progress bar on GIFs</b><small>A thin bar along the bottom of every playing GIF shows how far it is through its loop. Click or drag it to jump. Players with their own seek bar are left alone.</small></span>
+          </label>
           <label class="toggle">
             <input id="hoverButton" type="checkbox">
             <span class="sw" aria-hidden="true"></span>
             <span><b>Show download button on hover</b><small>A small button appears over a post's media when you hover it.</small></span>
+          </label>
+          <label class="toggle">
+            <input id="alwaysShowButton" type="checkbox">
+            <span class="sw" aria-hidden="true"></span>
+            <span><b>Always show the button</b><small>Keep a small download button on every post's media (bottom corner, on the side chosen below), with its type and size, instead of only while hovering.</small></span>
+          </label>
+          <label class="toggle">
+            <input id="markSaved" type="checkbox">
+            <span class="sw" aria-hidden="true"></span>
+            <span><b>Mark posts</b><small>A green frame and ✓ on posts you already downloaded (shown a little darker), a red frame and ✗ on failed ones, blue while downloading.</small></span>
           </label>
           <div class="row">
             <span><b>Button position</b><small>Which corner of the picture the button sits in</small></span>

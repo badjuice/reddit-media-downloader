@@ -22,6 +22,8 @@ const KIND = { video: 'Video', gif: 'GIF', image: 'Image' };
 let state = { active: [], failed: [], done: [] };
 let tab = null; // chosen by the user, or picked automatically on open
 let query = '';
+let confirming = null; // {tab, bulk} while "Clear list" waits for an answer
+let confirmT = 0;
 const DONE_LIMIT = 40;
 
 function ago(t) {
@@ -40,7 +42,14 @@ function openOptions(page) {
 }
 
 async function load() {
-  const [sess, local] = await Promise.all([chrome.storage.session.get(null), chrome.storage.local.get(null)]);
+  let sess = {}, local = {};
+  try {
+    [sess, local] = await Promise.all([chrome.storage.session.get(null), chrome.storage.local.get(null)]);
+  } catch (e) {
+    showProblem({ msg: RMD.errors.friendly(e) });
+  }
+  // Problems affecting every download (e.g. a full disk), reported by the background, for 30 minutes.
+  showProblem(sess.problem && Date.now() - sess.problem.t < 30 * 60000 ? sess.problem : null);
   const active = [], failed = [], done = [];
   for (const [k, v] of Object.entries(sess)) if (k.startsWith('a:')) active.push(v);
   const activeKeys = new Set(active.map((a) => a.key));
@@ -98,7 +107,8 @@ function rowHtml(r, status) {
     acts = `<button class="btn icon danger" data-act="cancel" title="Cancel">${I.x}</button>`;
   } else if (status === 'failed') {
     body = `<div class="ms">${metaLine(r)}<span>·</span><span>${ago(r.t)}</span></div><span class="reason" title="${esc(r.reason)}">${esc(r.reason)}</span>`;
-    acts = `<button class="btn icon primary" data-act="retry" title="Retry">${I.retry}</button>` +
+    // Media removed from the site can't come back, so it gets no Retry button.
+    acts = (RMD.errors.isPermanent(r.reason) ? '' : `<button class="btn icon primary" data-act="retry" title="Retry">${I.retry}</button>`) +
       `<button class="btn icon ghost" data-act="dismiss" title="Remove from the failed list">${I.x}</button>`;
   } else {
     body = `<div class="ms">${metaLine(r)}<span>·</span><span>${ago(r.tDone || r.t)}</span></div>`;
@@ -112,13 +122,33 @@ function rowHtml(r, status) {
 function renderBar() {
   const bar = $('bar');
   const { active, failed, done } = state;
+  // "Clear list" asks first: the bar turns into the question until answered (or for 8 seconds).
+  if (confirming && confirming.tab === tab) {
+    const n = confirming.bulk === 'clearFailed' ? failed.length : done.length;
+    if (!n) confirming = null;
+    else {
+      const q = confirming.bulk === 'clearFailed'
+        ? `Remove ${n} failed download${n === 1 ? '' : 's'} from this list?`
+        : `Clear ${n} finished download${n === 1 ? '' : 's'} from this list?`;
+      if (bar.dataset.confirm !== q) {
+        bar.dataset.confirm = q;
+        bar.innerHTML = `<span class="note"></span><span class="sp"></span><button class="btn ghost" data-bulk="confirmNo">Cancel</button><button class="btn danger" data-bulk="confirmYes">${I.x}Clear</button>`;
+        bar.querySelector('.note').textContent = q;
+        bar.querySelector('.note').title = confirming.bulk === 'clearFailed'
+          ? 'They can still be downloaded again from the site.'
+          : "They stay in Settings → History and still count as downloaded, so they won't be downloaded twice.";
+      }
+      return;
+    }
+  }
+  if (bar.dataset.confirm) { delete bar.dataset.confirm; bar.innerHTML = ''; }
   if (tab === 'active') {
     bar.innerHTML = active.length
       ? `<span class="note">${active.length} downloading</span><span class="sp"></span><button class="btn danger" data-bulk="cancelAll">${I.x}Cancel all</button>`
       : '';
   } else if (tab === 'failed') {
     bar.innerHTML = failed.length
-      ? `<button class="btn primary" data-bulk="retryAll">${I.retry}Retry all (${failed.length})</button><span class="sp"></span><button class="btn ghost" data-bulk="clearFailed" title="Remove every failed item from this list">${I.x}Clear list</button>`
+      ? (failed.some((r) => !RMD.errors.isPermanent(r.reason)) ? `<button class="btn primary" data-bulk="retryAll">${I.retry}Retry all (${failed.filter((r) => !RMD.errors.isPermanent(r.reason)).length})</button>` : `<span class="note">Removed from the site: can't be retried</span>`) + `<span class="sp"></span><button class="btn ghost" data-bulk="clearFailed" title="Remove every failed item from this list">${I.x}Clear list</button>`
       : '';
   } else {
     if (!done.length) { bar.innerHTML = ''; return; }
@@ -227,6 +257,17 @@ function patchList(list, items) {
   for (const li of old.values()) li.remove();
 }
 
+function showProblem(p) {
+  const box = $('problem');
+  if (!p) { if (!box.dataset.local) box.hidden = true; return; }
+  $('problemMsg').textContent = p.msg;
+  box.hidden = false;
+}
+$('problemX').addEventListener('click', () => {
+  $('problem').hidden = true;
+  chrome.storage.session.remove('problem').catch(() => {});
+});
+
 function render() {
   $('cActive').textContent = state.active.length || '';
   $('cFailed').textContent = state.failed.length || '';
@@ -254,6 +295,22 @@ document.addEventListener('click', async (e) => {
   if (open) return openOptions(open.dataset.open);
 
   const bulk = e.target.closest('[data-bulk]')?.dataset.bulk;
+  if (bulk === 'clearFailed' || bulk === 'hideDone') {
+    confirming = { tab, bulk };
+    clearTimeout(confirmT);
+    confirmT = setTimeout(() => { confirming = null; renderBar(); }, 8000);
+    renderBar();
+    return;
+  }
+  if (bulk === 'confirmNo' || bulk === 'confirmYes') {
+    const what = confirming?.bulk;
+    confirming = null;
+    clearTimeout(confirmT);
+    if (bulk === 'confirmYes' && what === 'clearFailed') send({ type: 'clearFailed' });
+    if (bulk === 'confirmYes' && what === 'hideDone') hideFromList(state.done.map((r) => r.key));
+    renderBar();
+    return;
+  }
   if (bulk === 'retryAll') send({ type: 'retry' });
   else if (bulk === 'clearFailed') send({ type: 'clearFailed' });
   else if (bulk === 'cancelAll') send({ type: 'cancel' });

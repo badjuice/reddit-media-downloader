@@ -146,27 +146,52 @@
     return /^https?:/.test(d.thumbnail || '') ? d.thumbnail : null;
   }
 
+  function build(d) {
+    const items = extractItems(d);
+    const meta = {
+      id: d.id, title: d.title, subreddit: d.subreddit, author: d.author,
+      created: d.created_utc, permalink: d.permalink, count: items.length,
+      thumb: postThumb(d),
+    };
+    return { meta, items };
+  }
+
   async function resolvePost(id, settings) {
     const ck = id;
     if (!cache.has(ck)) {
-      const p = fetchPostData(id).then((d) => {
-        const items = extractItems(d);
-        const meta = {
-          id: d.id, title: d.title, subreddit: d.subreddit, author: d.author,
-          created: d.created_utc, permalink: d.permalink, count: items.length,
-          thumb: postThumb(d),
-        };
-        return { meta, items };
-      });
+      const p = fetchPostData(id).then(build);
       p.catch(() => cache.delete(ck));
       cache.set(ck, p);
     }
     return cache.get(ck);
   }
 
+  // Many posts at once (a feed page): Reddit answers up to 100 posts per request. Posts already
+  // looked up come from the cache; any the batch misses are looked up one by one.
+  async function resolveMany(ids, settings) {
+    const want = [...new Set(ids)].filter((id) => !cache.has(id));
+    for (let i = 0; i < want.length; i += 100) {
+      const chunk = want.slice(i, i + 100);
+      const waiting = new Map(chunk.map((id) => { let res, rej; const p = new Promise((a, b) => { res = a; rej = b; }); p.catch(() => cache.delete(id)); cache.set(id, p); return [id, { res, rej }]; }));
+      try {
+        const r = await fetch(`/api/info.json?id=${chunk.map((id) => 't3_' + id).join(',')}&raw_json=1`, { credentials: 'include', headers: { accept: 'application/json' } });
+        if (!r.ok) throw new Error(`Reddit returned HTTP ${r.status}`);
+        const j = await r.json();
+        for (const c of j?.data?.children || []) {
+          const w = waiting.get(c.data?.id);
+          if (!w) continue;
+          try { w.res(build(c.data)); } catch (e) { w.rej(e); }
+          waiting.delete(c.data.id);
+        }
+      } catch { /* fall through: the rest are looked up one by one */ }
+      for (const [id, w] of waiting) { cache.delete(id); resolvePost(id, settings).then(w.res, w.rej); }
+    }
+    return Promise.allSettled(ids.map((id) => cache.get(id) || resolvePost(id, settings)));
+  }
+
   function peekPost(id, settings) {
     return cache.get(id) || null;
   }
 
-  globalThis.RMD = Object.assign(globalThis.RMD || {}, { resolvePost, peekPost, extractItems });
+  globalThis.RMD = Object.assign(globalThis.RMD || {}, { resolvePost, resolveMany, peekPost, extractItems });
 })();

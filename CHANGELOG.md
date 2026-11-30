@@ -3,6 +3,130 @@
 Every change to Reddit Media Downloader, newest first. Entries are grouped as **Added**, **Changed**, **Removed** and **Fixed**.
 This file is also shown in the "What's new" section of the extension's settings page.
 
+## [0.3.20] - 2026-11-30
+
+### Changed
+- **Shorter README for users.** The project page now opens with the logo and a one-line description, then lists what the extension does in plain words and how to install it. The technical notes (file layout, how it works inside) and the "Why AI was used" section are gone from it.
+
+### Fixed
+- **Canceled videos now go to the failed list straight away.** Canceling a Reddit video (v.redd.it) while its picture and sound were still being fetched did nothing visible: it stayed under *In progress* and kept downloading the whole file, and only reached the failed list once it had all arrived. Cancel now stops the fetch at once, and the video moves to *Failed* (marked *Canceled*) so you can retry it later.
+- **Canceling a file still waiting its turn works.** A file queued behind others (see *Downloads at once*) used to start anyway once a slot freed up. It now goes straight to the failed list as *Canceled*, and *Cancel all* includes the files still waiting.
+
+## [0.3.19] - 2026-11-30
+
+### Fixed
+- **The hover button no longer spills out of small pictures.** With sizes added, labels such as *Album · 17 files · 37 MB* could be wider than a small thumbnail, so the button stuck out past its edge. When it doesn't fit, it now shrinks step by step until it does:
+  1. smaller text, icon and padding;
+  2. the label loses its fixed width;
+  3. the leading word goes (*17 files · 37 MB*, *48 MB*), since the icon already shows what it is;
+  4. even smaller text;
+  5. only as a last resort, the label ends in "…".
+  The full label is always in the tooltip. On larger pictures nothing changes.
+
+## [0.3.18] - 2026-11-30
+
+### Added
+- **"Download page" button on feeds.** On a subreddit, the front page, a user's posts or search results, a floating button at the bottom centre downloads every post with media that is loaded on the page and not saved yet (*Download page 18 posts · 240 MB*). Posts loaded later, as you scroll, are added to it. The details:
+  - **Size:** the total grows as the sizes come in, with **≥** and a small spinner while it is still adding up. Hovering the button says how many sizes are known so far.
+  - **While downloading:** it shows how many posts are left and the overall percentage.
+  - **When done:** it reads *Page saved* once everything is downloaded.
+  - **No message pile-up:** each post downloads without its own message. One summary appears at the end if something failed, with **Retry** unless every failure was media removed from the site.
+  - **Lookups:** posts are looked up together, up to 100 per request to Reddit, instead of one request per post.
+- **"…" grid of every post on the page**, next to *Download page*. Hover over **…** to open it, or click it to keep it open. Each square shows the post's preview with its number, a type badge (**VIDEO**, **IMAGE**, **GIF**, or *N ITEMS* for galleries) and its size. It also shows a green frame when saved, a red one when failed, and a progress ring while downloading. Click a square to download the post (open it when saved), right-click it to scroll the page to it. The header shows the number of posts, how many are saved and the total size.
+- **Sizes on the buttons.** The hover button shows the size before you download: *Video · 30 MB* on single posts, *All 12 · 34 MB* on galleries, with **≥** while some are still being looked up. The gallery's **⋯** grid shows the total too. Sizes come from the servers' headers, without downloading anything:
+  - **Reddit videos:** the best video stream plus its sound;
+  - **RedGIFs:** the HD file;
+  - **Gallery images:** each image's file.
+- **New settings, like the RealBooru and Erome downloaders have:**
+  - **Downloads at once** (1–5, default 2): how many files download at the same time; the rest wait their turn. Useful for a whole page.
+  - **Always show the button**: a small download button on every post's media (bottom corner, on the side chosen for the hover button), with its type and size, instead of only while hovering.
+  - **Mark posts** (on by default): a green frame and ✓ over posts you already downloaded (slightly darkened), a red frame and ✗ on failed ones, blue while downloading.
+
+### Changed
+- **Files of one download now start in parallel** (2 at a time by default, see *Downloads at once*), instead of strictly one after another.
+
+## [0.3.17] - 2026-11-30
+
+### Changed
+- **Wider popup.** The toolbar popup is now 460px wide instead of 390px, so the extension's name stays on one line next to *Open Settings* instead of wrapping onto a second line, and file names in the list have more room. If a name still doesn't fit, it ends with "…" instead of wrapping.
+
+## [0.3.16] - 2026-11-30
+
+### Added
+- **The toolbar icon shows failed downloads.** A red number on the icon counts the failed downloads waiting in the popup, until they are retried or cleared, so they aren't missed. While files are downloading, the icon shows a blue number with how many are in progress. After a clean finish, it shows a green check for a few seconds. Hovering the icon says the same in words.
+- **Clicking "Saved" opens the file.** Clicking the button on media that is already downloaded now opens the file on your computer, in the app it belongs to. If the browser doesn't allow that, the file opens in a browser tab. If that isn't possible either, the file is shown in its folder, as before. This needs the new *"Open downloaded files"* permission.
+- **"Clear list" asks first.** The popup's Clear button now asks for confirmation before emptying the list.
+
+### Changed
+- **Media removed from the site can't be retried.** A failure such as *"This RedGIFs video was removed"* or an HTTP 404/410 can never succeed, so it no longer offers Retry:
+  - the button on the page shows **Removed**, and clicking it does nothing;
+  - the popup shows no Retry button for it, and **Retry all** skips it;
+  - the end-of-download message has no Retry button when every failure is of this kind.
+
+### Fixed
+- **Downloads survive a dropped connection.** When the connection drops in the middle of a file, the download now continues from the byte it reached instead of failing with *"network error"*. It also continues when the file simply stops arriving for 30 seconds. It tries up to 8 times. If the site doesn't support continuing, the file starts again from the beginning. Only when every try fails does it give up, with a clear message (*"The connection kept dropping (got 3.1 of 5.8 MB after 8 tries to resume). Retry later."*). This was the cause of files that kept failing with *"network error"*, even on Retry, on a slow or unsteady connection.
+- **Interrupted saves are resumed.** When the browser itself loses the connection while saving a file (a *network* or *server* interruption), the extension now asks it to continue the download, up to 5 times with a growing pause, instead of marking it as failed.
+- **"Uncaught (in promise) Error: Extension context invalidated"** after the extension was reloaded or updated. The page script of the old version kept running in open tabs and failed as soon as it talked to the extension. Now:
+  - the new version takes over every open Reddit tab as soon as it is installed or updated, so no reload is needed;
+  - an old copy that is still running notices it has been replaced, removes its buttons and stops quietly;
+  - if it can no longer work, a message offers a **Refresh** button.
+  This needs the new *"scripting"* permission, used only on Reddit tabs.
+
+## [0.3.15] - 2026-11-29
+
+### Added
+- **Playback bar on GIFs.** A thin bar along the bottom of every playing GIF shows how far it is through its loop. Hover it for a thicker bar with the time (*0.8 s / 1.1 s*); click or drag it to jump. It works on:
+  - **GIF-like videos:** looping videos without controls. Players that already have their own seek bar are left alone.
+  - **Real .gif images.** A browser can't say where an animated image is in its loop, so the GIF is decoded by the extension (the browser's own decoder) and played on a canvas laid exactly over the image. The frame timings are read from the file, so the bar is exact and dragging shows the right frame.
+  - It is only done while nothing covers the GIF, so a blur, spoiler or NSFW overlay is never uncovered. Small GIFs (thumbnails, avatars) get no bar, and the decoder is freed when a GIF scrolls out of view.
+  - It can be turned off with **Progress bar on GIFs** in the settings.
+
+### Changed
+- **Popup: only the list scrolls.** The header, tabs, notices and footer stay in place instead of the whole popup scrolling. The list's scrollbar is always shown instead of hiding until you scroll.
+
+## [0.3.14] - 2026-11-29
+
+### Fixed
+- **The download button no longer covers a post's flair.** It used to step around the post title only. When a flair (or an NSFW / spoiler tag) sat next to or under the title, over the top of the media, the button landed on it. Now it is placed below every header element that reaches over the top of the media: title, flair, and NSFW and spoiler tags. It still keeps the small gap from the edges and stays in place between gallery slides.
+
+## [0.3.13] - 2026-11-29
+
+### Fixed
+- **"Uncaught TypeError: Cannot read properties of undefined (reading 'onChanged')"** on a page that was still loading while the extension was reloaded. The browser can still start the old copy of the page script in that case, and the old copy no longer has access to the extension. It now checks for that first and stops quietly. Refresh the page to use the new version.
+
+## [0.3.12] - 2026-11-29
+
+### Added
+- **Clear error messages.** Failed downloads say what went wrong and what to do, instead of a browser code like "Download failed (FILE_NO_SPACE)". For example: "Your disk is full, so the file couldn't be saved. Free up some space (or choose a download folder on another drive in the browser's settings), then retry." This covers disk, permission, file name length, antivirus, network and server problems.
+- **Problem banner in the popup** for problems that affect every download, like a full disk. It stays for 30 minutes or until dismissed, and goes away by itself once a download succeeds again.
+
+### Changed
+- When the disk is full:
+- The rest of a multi-item download is stopped straight away with the same reason, instead of each item failing on its own.
+
+### Fixed
+- "Uncaught (in promise) Error: IO error: … FILE_ERROR_NO_SPACE" on the extensions page when the disk was full. Errors from the browser's storage no longer escape: they're logged, reported in the popup, and never leave a download stuck in progress.
+- A download that hit an unexpected error is always marked as failed with a reason, instead of staying in progress.
+
+## [0.3.11] - 2026-11-29
+
+### Changed
+- The download manager popup and the settings page sidebar show the extension's full name, "Reddit Media Downloader", instead of just "Media Downloader".
+
+## [0.3.10] - 2026-11-29
+
+### Fixed
+- Since 0.3.9 the hover button could sit on top of the post's title, because on some posts Reddit's media container reaches up behind the title. The button now anchors to the frame the picture is shown in: in a gallery that's the slide, which has the same size for every picture, so the button still doesn't move when you press next. It is also never placed over the title.
+- The button kept its place while a gallery slide is moving, instead of following the slide.
+
+### Changed
+- A slightly larger gap (12 px) between the button and the top and side edges of the media, so it never looks stuck to an edge.
+
+## [0.3.9] - 2026-11-29
+
+### Changed
+- The hover button now sits in the corner of the space the media is shown in, instead of following the corner of the picture itself. In a gallery, pictures of different sizes and shapes no longer make it jump or glide around when you press next: it stays in the same place for every slide. The "Button position" setting still chooses the top-left or top-right corner.
+
 ## [0.3.8] - 2026-11-29
 
 ### Added

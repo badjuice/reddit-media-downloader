@@ -2,7 +2,41 @@
 (function () {
   'use strict';
   if (window.top !== window) return;
+  // A copy started by a page that was loading while the extension was reloaded has nothing to talk
+  // to (no chrome.storage, no messaging): stop quietly. Refreshing the page loads the new version.
+  try { if (!chrome.runtime?.id || !chrome.storage) return; } catch { return; }
 
+  // After the extension is reloaded or updated, the copy already running in a tab can no longer
+  // reach it. The new copy announces itself with this event and the old one removes itself.
+  // If no new copy arrives, the old one stops at its next try and offers to refresh the page.
+  const TAKEOVER = 'rdmd-takeover';
+  let dead = false;
+  function retire(tellUser) {
+    if (dead) return;
+    dead = true;
+    document.removeEventListener(TAKEOVER, onTakeover);
+    document.removeEventListener('pointermove', onPointer, true);
+    document.removeEventListener('pointerover', onPointer, true);
+    try { pageUi?.destroy(); } catch { /* already gone */ }
+    if (tellUser) {
+      try {
+        ui.pill.hide();
+        ui.toast({
+          kind: 'info', title: 'Reddit Media Downloader was updated',
+          msg: 'Refresh this page to keep downloading from it.',
+          actions: [{ label: 'Refresh', primary: true, onClick: () => location.reload() }], timeout: 30000,
+        });
+        setTimeout(() => ui.destroy(), 30500);
+      } catch { ui.destroy(); }
+    } else {
+      ui.destroy();
+    }
+  }
+  function onTakeover() { retire(false); }
+  document.dispatchEvent(new CustomEvent(TAKEOVER));
+  document.addEventListener(TAKEOVER, onTakeover);
+
+  let pageUi = null; // page button, grid, marks and always-on buttons (set up below)
   const { ui } = RMD;
   let settings = { ...RMD.DEFAULTS };
   RMD.getSettings().then((s) => { settings = s; });
@@ -14,7 +48,21 @@
   const noMedia = new Set(); // post ids with nothing downloadable
   const mediaCache = new WeakMap(); // post element -> {el, t}
 
-  const send = (msg) => chrome.runtime.sendMessage(msg).catch(() => undefined);
+  // Messages to the extension. Once it has been reloaded, sendMessage throws right away (not as a
+  // rejected promise), so both are caught, and this copy retires instead of throwing.
+  const send = (msg) => {
+    if (dead) return Promise.resolve(undefined);
+    try {
+      return chrome.runtime.sendMessage(msg).catch((e) => {
+        if (/context invalidated/i.test(e?.message)) retire(true);
+        return undefined;
+      });
+    } catch {
+      retire(true);
+      return Promise.resolve(undefined);
+    }
+  };
+  const gone = (reason) => !!RMD.errors?.isPermanent?.(reason); // removed from the site: no point retrying
   const KIND_WORD = { video: 'video', gif: 'GIF', image: 'image' };
   const KIND_LABEL = { video: 'Video', gif: 'GIF', image: 'Image' };
 
@@ -134,7 +182,8 @@
 
   // Keep "saved" badges in sync with history changes from any tab or the options page.
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === 'sync') { RMD.getSettings().then((s) => { settings = s; renderPill(); }); return; }
+    if (dead) return;
+    if (areaName === 'sync') { RMD.getSettings().then((s) => { settings = s; renderPill(); pageUi?.render(true); }); return; }
     if (areaName !== 'local') return;
     let touched = false;
     for (const [k, ch] of Object.entries(changes)) {
@@ -150,7 +199,7 @@
       else { saved.delete(key); if (keyState.get(key)?.state === 'done') keyState.delete(key); }
       touched = true;
     }
-    if (touched) renderPill();
+    if (touched) { renderPill(); pageUi?.render(); }
   });
 
   function stateOf(key) {
@@ -193,7 +242,7 @@
   function activate(post, id, mediaEl) {
     cancelHide();
     if (cur && cur.post === post) { cur.mediaEl = mediaEl; return; }
-    cur = { post, id, mediaEl, item: null, content: null, contentT: 0 };
+    cur = { post, id, mediaEl, item: null, content: null, contentT: 0, frame: null };
     renderPill(); // shows a spinner until the post data is in
     placePill();  // position before revealing, so it never flashes elsewhere
     ui.pill.show();
@@ -203,6 +252,7 @@
       .then(async (data) => {
         if (!data.items.length) { if (cur === c) hidePill(true); return; }
         c.item = visibleItem(c.mediaEl, data.items);
+        data.items.forEach(lookupSize);
         await refreshSaved(data.items.map((i) => i.key));
         if (cur === c) renderPill();
       })
@@ -242,53 +292,70 @@
     return best;
   }
 
-  // Where the picture is drawn inside its element (object-fit letterboxing), unclipped.
-  function drawnRect(el) {
-    const r = el.getBoundingClientRect();
-    const iw = el.videoWidth || el.naturalWidth, ih = el.videoHeight || el.naturalHeight;
-    if (iw && ih && r.width && r.height) {
-      const fit = getComputedStyle(el).objectFit;
-      if (el.localName === 'video' ? fit !== 'fill' && fit !== 'cover' : fit === 'contain' || fit === 'scale-down') {
-        const s = Math.min(r.width / iw, r.height / ih, fit === 'scale-down' ? 1 : Infinity);
-        const w = iw * s, h = ih * s;
-        const l = r.left + (r.width - w) / 2, t = r.top + (r.height - h) / 2;
-        return rectOf(l, t, l + w, t + h);
-      }
-    }
-    return rectOf(r.left, r.top, r.right, r.bottom);
-  }
-
-  // Anchor the button to the top-left (or top-right) corner of the picture on screen.
-  // While a gallery slides, the picture is only partly in view: keep the last position
-  // until the new picture has settled, then glide to its corner.
-  function placePill() {
-    if (!cur) return null;
-    const clip = clipRect();
+  // The frame the picture sits in: from the picture, go up to the outermost container that is
+  // no wider than the visible area. In a gallery that's the slide, which has the same size for
+  // every picture (unlike the pictures themselves); the wide strip holding all slides is skipped.
+  function slotRect(clip) {
     const now = performance.now();
     if (!cur.content || !cur.content.isConnected || now - cur.contentT > 120) {
       cur.content = pickContentEl(cur.mediaEl, clip);
       cur.contentT = now;
     }
-    let animate = false;
-    if (cur.content) {
-      const full = drawnRect(cur.content);
-      const vis = intersect(full, clip);
-      const settled = vis &&
-        vis.width >= Math.min(full.width, clip.width) - 2 &&
-        vis.height >= Math.min(full.height, clip.height) - 2;
-      if (settled && vis.width >= 40 && vis.height >= 30) {
-        const a = { dl: vis.left - clip.left, dt: vis.top - clip.top, dr: clip.right - vis.right, db: clip.bottom - vis.bottom };
-        const p = cur.anchor;
-        if (!p || Math.abs(p.dl - a.dl) > 1 || Math.abs(p.dt - a.dt) > 1 || Math.abs(p.dr - a.dr) > 1 || Math.abs(p.db - a.db) > 1) {
-          animate = !!p && cur.anchorSize === `${Math.round(clip.width)}x${Math.round(clip.height)}`;
-          cur.anchor = a;
+    let el = cur.content, best = null;
+    while (el && el !== cur.mediaEl) {
+      const r = el.getBoundingClientRect();
+      if (r.width > clip.width + 2) break;
+      if (r.width > 0 && r.height > 0) best = r;
+      el = el.parentElement || el.getRootNode?.().host || null;
+    }
+    return best ? intersect(best, clip) : null;
+  }
+
+  // The post's title: the button must never cover it.
+  // The post's header bits that can sit over the top of the media frame: the title, its flair and
+  // the NSFW / spoiler tags. The button is placed below all of them.
+  const HEADER_SEL = [
+    '[slot="title"]', 'a[id^="post-title"]', 'h1[id^="post-title"]', '[data-testid="post-title"]', 'h1', 'h3',
+    'shreddit-post-flair', '[slot="post-flair"]', 'flair-tag', '[data-testid="post-flair"]', '.flair', '.linkflairlabel',
+    '[slot="nsfw-tag"]', '[slot="spoiler-tag"]', 'shreddit-post-nsfw-tag', 'shreddit-post-spoiler-tag', '.nsfw-stamp', '.spoiler-stamp',
+  ].join(', ');
+  function headerRects() {
+    const out = [];
+    for (const el of cur.post.querySelectorAll(HEADER_SEL)) {
+      const r = el.getBoundingClientRect();
+      if (r.width && r.height) out.push(r);
+    }
+    return out;
+  }
+  // Anchor the button to the top-left (or top-right) corner of the frame the media is shown in,
+  // not of the picture itself: in a gallery, pictures of different sizes and shapes then don't
+  // make the button jump around when you go to the next one. While a slide is still moving
+  // (only partly in view), the button keeps its place.
+  function placePill() {
+    if (!cur) return null;
+    const clip = clipRect();
+    const slot = slotRect(clip);
+    if (slot && slot.width >= clip.width * 0.9 && slot.height >= 30) {
+      cur.frame = { dl: slot.left - clip.left, dt: slot.top - clip.top, dr: clip.right - slot.right, db: clip.bottom - slot.bottom };
+    }
+    const f = cur.frame;
+    let r = f ? rectOf(clip.left + f.dl, clip.top + f.dt, clip.right - f.dr, clip.bottom - f.db) : clip;
+    // Step below any header element overlapping the top part of the frame (one may sit under
+    // another, e.g. flair below the title, so repeat until nothing overlaps).
+    const heads = headerRects();
+    const floor = r.bottom - 30;
+    for (let moved = true; moved && r.top < floor;) {
+      moved = false;
+      for (const t of heads) {
+        const overlaps = t.bottom > r.top && t.top < r.bottom && t.right > r.left && t.left < r.right;
+        // only the top part: something lower down is part of the post body, not its header
+        if (overlaps && t.top < r.top + Math.max(60, (r.bottom - r.top) * 0.35)) {
+          r = rectOf(r.left, Math.min(t.bottom + 2, floor), r.right, r.bottom);
+          moved = true;
         }
-        cur.anchorSize = `${Math.round(clip.width)}x${Math.round(clip.height)}`;
       }
     }
-    const a = cur.anchor;
-    const r = a ? rectOf(clip.left + a.dl, clip.top + a.dt, clip.right - a.dr, clip.bottom - a.db) : clip;
-    ui.pill.place(r, settings.hoverCorner, topInset(), animate);
+    ui.pill.place(r, settings.hoverCorner, topInset(), false);
     return r;
   }
 
@@ -345,10 +412,15 @@
       const minCh = items.length > 1 ? String(items.length).length * 2 + 1 : 4;
       const one = { id: 'one', icon: it.kind, state: s.state, label, minCh };
       if (s.state === 'busy') { one.label = pctLabel(s); one.title = s.stage || 'Downloading…'; }
-      else if (s.state === 'saved') { one.label = items.length > 1 ? label : 'Saved'; one.title = 'Already downloaded. Click to show in folder.'; }
-      else if (s.state === 'done') { one.label = items.length > 1 ? label : 'Saved'; one.title = 'Downloaded. Click to show in folder.'; }
+      else if (s.state === 'saved') { one.label = items.length > 1 ? label : 'Saved'; one.title = 'Already downloaded. Click to open it.'; }
+      else if (s.state === 'done') { one.label = items.length > 1 ? label : 'Saved'; one.title = 'Downloaded. Click to open it.'; }
+      else if (s.state === 'error' && gone(s.reason)) { one.label = items.length > 1 ? label : 'Removed'; one.title = `Not available anymore: ${s.reason}`; }
       else if (s.state === 'error') { one.title = `Failed: ${s.reason || 'unknown error'}. Click to retry.`; }
-      else one.title = items.length > 1 ? `Download this ${KIND_WORD[it.kind] || 'item'} (${it.index} of ${items.length})` : `Download ${KIND_WORD[it.kind] || 'media'}`;
+      else {
+        const size = sizes.get(it.key);
+        if (items.length === 1 && size) one.label = `${kindLabel} · ${fmtSize(size)}`;
+        one.title = (items.length > 1 ? `Download this ${KIND_WORD[it.kind] || 'item'} (${it.index} of ${items.length})` : `Download ${KIND_WORD[it.kind] || 'media'}`) + (size ? `, ${mbLong(size)} MB` : '');
+      }
       btns.push(one);
 
       if (items.length > 1) {
@@ -363,8 +435,11 @@
         } else if (have === items.length) {
           Object.assign(all, { state: 'saved', label: 'All', title: 'Every item in this post is already downloaded' });
         } else {
+          // The gallery's size (of the items not saved yet): "≥" while some are still being looked up.
+          const z = sumSizes(items.filter((i) => { const st = stateOf(i.key).state; return st !== 'saved' && st !== 'done'; }));
+          if (z.known) all.label = `All ${items.length} · ${z.pending || z.unknown ? '≥ ' : ''}${fmtSize(z.bytes)}`;
           all.title = `Download the ${items.length - have} item${items.length - have > 1 ? 's' : ''} not saved yet` +
-            (have ? ` (${have} already saved)` : '') + (failed ? `, retrying ${failed} that failed` : '');
+            (have ? ` (${have} already saved)` : '') + (failed ? `, retrying ${failed} that failed` : '') + sizeSentence(z);
         }
         btns.push(all);
         btns.push({ id: 'more', icon: 'more', state: 'idle', label: '', title: 'Show every item in this post' });
@@ -386,7 +461,7 @@
       else if (state === 'busy') cnt.busy++;
       const word = KIND_LABEL[it.kind] || 'Item';
       const title = `${it.index}. ${word}: ` + (
-        state === 'saved' || state === 'done' ? 'downloaded (click to show in folder)'
+        state === 'saved' || state === 'done' ? 'downloaded (click to open it)'
           : state === 'error' ? `failed: ${s.reason || 'unknown error'} (click to retry)`
           : state === 'busy' ? (s.stage || 'downloading…')
           : 'click to download');
@@ -398,6 +473,8 @@
     if (cnt.busy) parts.push(`${cnt.busy} downloading`);
     const left = items.length - cnt.saved - cnt.busy;
     if (left && !cnt.busy) parts.push(`${left} to go`);
+    const z = sumSizes(items);
+    if (z.known) parts.push(`${z.pending || z.unknown ? '≥ ' : ''}${fmtSize(z.bytes)}`);
     ui.grid.render({ title: `${items.length} items`, summaryHtml: parts.join(' · '), items: cells });
   }
 
@@ -407,7 +484,7 @@
     const it = data?.items.find((i) => i.key === key);
     if (!it) return;
     const s = stateOf(key).state;
-    if (s === 'busy') return;
+    if (s === 'busy' || (s === 'error' && gone(stateOf(key).reason))) return;
     if (s === 'saved' || s === 'done') return reveal(key, data, [it]);
     startJob(data, [it], { origin: 'grid' });
   };
@@ -422,7 +499,7 @@
     if (id === 'one') {
       const it = c.item || data.items[0];
       const s = stateOf(it.key);
-      if (s.state === 'busy') return;
+      if (s.state === 'busy' || (s.state === 'error' && gone(s.reason))) return;
       if (s.state === 'saved' || s.state === 'done') return reveal(it.key, data, [it]);
       startJob(data, [it], { origin: 'pill' });
     } else if (id === 'all') {
@@ -433,8 +510,9 @@
     }
   };
 
-  async function reveal(key, data, items) {
-    const r = await send({ type: 'reveal', key });
+  // Click on a saved file: open it (in its app, or else in a browser tab).
+  async function reveal(key, data, items, open = true) {
+    const r = await send({ type: 'reveal', key, open });
     if (r?.ok) return;
     ui.toast({
       kind: 'warn',
@@ -460,7 +538,8 @@
       toast: null,
     };
     // Toast only when the pill alone wouldn't tell the story.
-    const needsToast = origin === 'menu' || items.length > 1 || items.some((i) => i.source === 'vreddit');
+    // Page downloads show their progress on the page button and one summary at the end.
+    const needsToast = origin !== 'page' && (origin === 'menu' || items.length > 1 || items.some((i) => i.source === 'vreddit'));
     if (needsToast) {
       job.toast = ui.toast({
         kind: 'busy',
@@ -487,7 +566,7 @@
   const queueRender = () => {
     if (renderQueued) return;
     renderQueued = true;
-    requestAnimationFrame(() => { renderQueued = false; renderPill(); });
+    requestAnimationFrame(() => { renderQueued = false; renderPill(); pageUi?.render(); });
   };
 
   function onJobEvent(m) {
@@ -547,6 +626,7 @@
 
   function finishJob(job, summary) {
     jobs.delete(job.id);
+    if (job.origin === 'page') return pageUi?.jobDone(job, summary);
     const { done, skipped, failed } = summary;
     const n = job.items.length;
     const firstDone = job.items.find((i) => job.results.get(i.key) === 'done');
@@ -556,7 +636,7 @@
 
     if (failed && !done) {
       t = { kind: 'error', title: n > 1 ? `${failed} download${failed > 1 ? 's' : ''} failed` : 'Download failed', msg: job.errors[0] || 'Unknown error',
-        actions: [{ label: 'Retry', primary: true, onClick: () => startJob(job.data, job.items.filter((i) => job.results.get(i.key) === 'error'), { origin: 'menu' }) }] };
+        actions: job.errors.every(gone) ? [] : [{ label: 'Retry', primary: true, onClick: () => startJob(job.data, job.items.filter((i) => job.results.get(i.key) === 'error'), { origin: 'menu' }) }] };
     } else if (!done && skipped) {
       const busy = job.items.every((i) => job.results.get(i.key) === 'busy');
       t = busy
@@ -582,6 +662,503 @@
     if (quietSuccess) return;
     (job.toast || ui.toast({})).update({ ...t, pct: undefined, actions: t.actions || [] });
   }
+
+  // ================================================================ sizes
+
+  // File sizes before downloading, from the servers' headers (nothing is downloaded). Looked up
+  // by the worker, 4 at a time, behind any downloads.
+  const sizes = new Map(); // media key -> bytes
+  const sizeAsked = new Set();
+  const sizeFailed = new Set(); // media keys whose size couldn't be found
+  const MB = 1048576;
+  const mbLong = (b) => (b / MB).toFixed(1);
+  function fmtSize(b) {
+    if (!(b > 0)) return '';
+    if (b >= 1024 * MB) return (b / 1024 / MB).toFixed(1) + ' GB';
+    if (b >= MB) return (b < 10 * MB ? (b / MB).toFixed(1) : Math.round(b / MB)) + ' MB';
+    return Math.max(1, Math.round(b / 1024)) + ' KB';
+  }
+  function lookupSize(it) {
+    if (sizes.has(it.key) || sizeAsked.has(it.key) || sizeFailed.has(it.key)) return;
+    sizeAsked.add(it.key);
+    send({ type: 'size', item: it }).then((r) => {
+      if (dead) return;
+      if (r?.size > 0) sizes.set(it.key, r.size); else sizeFailed.add(it.key);
+      sizeAsked.delete(it.key);
+      queueRender();
+    });
+  }
+  // {bytes, known, pending, unknown} for a set of items
+  function sumSizes(items, acc = { bytes: 0, known: 0, pending: 0, unknown: 0 }) {
+    for (const it of items) {
+      if (sizes.get(it.key)) { acc.bytes += sizes.get(it.key); acc.known++; } else if (sizeFailed.has(it.key)) acc.unknown++; else acc.pending++;
+    }
+    return acc;
+  }
+  const sizeSentence = (z) => (!z.known ? '' : z.pending ? `. At least ${mbLong(z.bytes)} MB so far: ${z.known} of ${z.known + z.pending + z.unknown} sizes known`
+    : z.unknown ? `. More than ${mbLong(z.bytes)} MB: ${z.unknown} size${z.unknown > 1 ? 's' : ''} couldn't be found` : `, ${mbLong(z.bytes)} MB`);
+
+  // ================================================================ the page: button, grid, marks
+
+  pageUi = (() => {
+    const posts = new Map(); // post id -> post element (posts with media on this page, in page order)
+    const looked = new Set(); // post ids asked for
+    let host = null, sh = null, fab = null, moreBtn = null, panel = null, panelOpen = false, panelSig = '';
+    let layer = null; // marks and always-on buttons, drawn over the feed
+    const marks = new Map(); // post id -> {frame, btn}
+    let run = null; // the current page download: {jobs, done, failed, errors}
+
+    const isListing = () => !postIdFromUrl();
+    const postData = (id) => resolved.get(id);
+    const mediaPosts = () => [...posts.keys()].filter((id) => postData(id)?.items.length);
+    const notSaved = (items) => items.filter((i) => { const st = stateOf(i.key).state; return st !== 'saved' && st !== 'done'; });
+    function postState(id) {
+      const items = postData(id)?.items || [];
+      const st = items.map((i) => stateOf(i.key));
+      if (!items.length) return { state: 'idle', items };
+      if (st.some((x) => x.state === 'busy')) return { state: 'busy', items, pct: st.reduce((a, x) => a + (x.state === 'busy' ? (x.pct || 0) : x.state === 'idle' ? 0 : 1), 0) / items.length };
+      if (st.every((x) => x.state === 'saved' || x.state === 'done')) return { state: 'saved', items };
+      const err = st.find((x) => x.state === 'error');
+      if (err) return { state: 'error', items, reason: err.reason, gone: st.every((x) => x.state !== 'error' || gone(x.reason)) && st.every((x) => x.state === 'error' || x.state === 'saved' || x.state === 'done') };
+      return { state: 'idle', items };
+    }
+
+    // ---------------------------------------------------------------- scanning
+    function scan() {
+      if (dead) return;
+      for (const el of document.querySelectorAll('shreddit-post, div.thing.link[data-fullname^="t3_"]')) {
+        if (el.classList.contains('promoted') || el.hasAttribute('is-promoted')) continue;
+        const id = postIdOf(el);
+        if (id && !noMedia.has(id)) posts.set(id, el);
+      }
+      for (const [id, el] of posts) if (!el.isConnected || noMedia.has(id)) posts.delete(id);
+      const fresh = [...posts.keys()].filter((id) => !looked.has(id));
+      if (fresh.length) {
+        fresh.forEach((id) => looked.add(id));
+        RMD.resolveMany(fresh, settings).then((results) => {
+          if (dead) return;
+          const keys = [];
+          results.forEach((r, i) => {
+            const id = fresh[i];
+            if (r.status !== 'fulfilled') return;
+            resolved.set(id, r.value);
+            if (!r.value.items.length) { noMedia.add(id); posts.delete(id); return; }
+            for (const it of r.value.items) { keys.push(it.key); lookupSize(it); }
+          });
+          refreshSaved(keys).then(() => render(true));
+        });
+      }
+      render(true);
+    }
+    const mo = new MutationObserver(() => { clearTimeout(mo.t); mo.t = setTimeout(scan, 600); });
+
+    // ---------------------------------------------------------------- downloading
+    function downloadPost(id, origin) {
+      const data = postData(id);
+      if (!data?.items.length) return;
+      const ps = postState(id);
+      if (ps.state === 'busy') return;
+      if (ps.state === 'saved') return reveal(data.items[0].key, data, data.items);
+      const items = notSaved(data.items).filter((i) => !(stateOf(i.key).state === 'error' && gone(stateOf(i.key).reason)));
+      if (items.length) startJob(data, items, { origin });
+    }
+    function downloadPage() {
+      const ids = mediaPosts().filter((id) => { const st = postState(id); return st.state === 'idle' || (st.state === 'error' && !st.gone); });
+      if (!ids.length) return ui.toast({ kind: 'info', title: 'Nothing new on this page', msg: 'Every post here is already downloaded.' });
+      run = { left: 0, done: 0, failed: 0, skipped: 0, errors: [] };
+      for (const id of ids) {
+        const data = postData(id);
+        const items = notSaved(data.items).filter((i) => !(stateOf(i.key).state === 'error' && gone(stateOf(i.key).reason)));
+        if (!items.length) continue;
+        run.left++;
+        startJob(data, items, { origin: 'page' });
+      }
+      render();
+    }
+    function jobDone(job, sum) {
+      if (!run) return;
+      run.left--;
+      run.done += sum.done; run.failed += sum.failed; run.skipped += sum.skipped;
+      run.errors.push(...job.errors);
+      if (run.left > 0) return;
+      const r = run;
+      run = null;
+      if (r.failed) {
+        ui.toast({
+          kind: r.done ? 'warn' : 'error', title: `${r.failed} download${r.failed > 1 ? 's' : ''} from this page failed`,
+          msg: (r.done ? `${r.done} saved. ` : '') + (r.errors[0] || 'Unknown error'),
+          actions: r.errors.every(gone) ? [] : [{ label: 'Retry', primary: true, onClick: downloadPage }],
+        });
+      }
+    }
+
+    // ---------------------------------------------------------------- page button and "…" grid
+    const ICON = {
+      down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10.5 12 15.5 17 10.5M5 20h14"/></svg>',
+      check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+      spin: '<svg class="spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9" /></svg>',
+      cross: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M7 7l10 10M17 7 7 17"/></svg>',
+      open: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>',
+      retry: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>',
+      video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="14" height="14" rx="2.5"/><path d="m16.5 10 5-3v10l-5-3"/></svg>',
+      image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><circle cx="9" cy="9.5" r="1.6"/><path d="m20.5 15.5-5-5L5 20"/></svg>',
+      gif: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M12.5 10v4"/></svg>',
+      stack: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="7.5" y="7.5" width="13" height="13" rx="2.5"/><path d="M16.5 4.5h-10a3 3 0 0 0-3 3v10"/></svg>',
+    };
+    const ACCENT = '#ff4500';
+    const CSS = `
+      :host { all: initial; }
+      .wrap { position: fixed; left: 50%; bottom: 20px; translate: -50% 0; z-index: 2147483646; }
+      .wrap[hidden] { display: none; }
+      .bar { display: flex; gap: 6px; align-items: stretch; }
+      .main, .more { display: flex; align-items: center; gap: 9px; border: 0; cursor: pointer; padding: 10px 16px 10px 13px; border-radius: 999px;
+        font: 650 13.5px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; color: #fff; background: rgba(16,16,20,.78); white-space: nowrap;
+        -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); box-shadow: 0 6px 22px rgba(0,0,0,.35), inset 0 0 0 1px rgba(255,255,255,.12); transition: transform .12s, background .15s; }
+      .more { padding: 0 13px; font-size: 18px; letter-spacing: 1px; }
+      .main:hover, .more:hover, .more[aria-expanded="true"] { background: ${ACCENT}; }
+      .main:active, .more:active { transform: scale(.97); }
+      .main[data-state="busy"] { background: rgba(37,99,235,.9); cursor: default; }
+      .main[data-state="saved"] { background: rgba(22,163,74,.9); }
+      .main svg { width: 18px; height: 18px; flex: none; }
+      small { font-weight: 600; opacity: .8; }
+      .spin { animation: s 1s linear infinite; } @keyframes s { to { transform: rotate(360deg); } }
+      .cnt { display: inline-block; width: 8px; height: 8px; margin-left: 6px; vertical-align: -1px; border-radius: 50%;
+        border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; animation: s .8s linear infinite; }
+      .panel { position: absolute; bottom: calc(100% + 10px); left: 50%; translate: -50% 0; max-width: calc(100vw - 32px);
+        display: flex; flex-direction: column; overflow: hidden; padding: 10px 4px 10px 10px; border-radius: 16px; color: #fff;
+        background: rgba(16,16,20,.74); -webkit-backdrop-filter: blur(16px) saturate(1.5); backdrop-filter: blur(16px) saturate(1.5);
+        border: 1px solid rgba(255,255,255,.14); box-shadow: 0 14px 36px rgba(0,0,0,.4), 0 2px 6px rgba(0,0,0,.3);
+        font: 13px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; animation: gin .2s cubic-bezier(.2,.9,.3,1.15); }
+      .panel[hidden] { display: none; }
+      .ph { flex: none; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 8px 8px 2px;
+        font: 650 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; color: rgba(255,255,255,.92); }
+      .ph small { font-weight: 500; color: rgba(255,255,255,.62); white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .list { overflow-y: scroll; overscroll-behavior: contain; max-height: min(60vh, 520px); padding: 2px 4px 2px 2px; }
+      .list::-webkit-scrollbar { width: 10px; }
+      .list::-webkit-scrollbar-track { background: rgba(255,255,255,.08); border-radius: 99px; }
+      .list::-webkit-scrollbar-thumb { min-height: 32px; border-radius: 99px; border: 2px solid transparent; background: rgba(255,255,255,.38) padding-box; }
+      .cells { display: grid; grid-template-columns: repeat(var(--cols), 88px); gap: 6px; }
+      .cell { all: unset; box-sizing: border-box; position: relative; width: 88px; height: 88px; border-radius: 10px; overflow: hidden; cursor: pointer;
+        background: rgba(255,255,255,.08); box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); transition: transform .1s ease, box-shadow .15s ease;
+        animation: cin .22s ease backwards; animation-delay: calc(min(var(--i), 24) * 18ms); }
+      .cell:hover { transform: translateY(-1px); }
+      .cell:active { transform: scale(.95); }
+      .cell:focus-visible { outline: 2px solid ${ACCENT}; outline-offset: 2px; }
+      .cell img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: filter .15s ease; }
+      .cell .phd { position: absolute; inset: 0; display: grid; place-items: center; color: rgba(255,255,255,.5); }
+      .cell .phd svg { width: 22px; height: 22px; }
+      .cell img + .phd { display: none; }
+      .cell::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+        background: linear-gradient(to top, rgba(0,0,0,.7), transparent 45%), linear-gradient(to bottom, rgba(0,0,0,.45), transparent 32%); }
+      .badge { position: absolute; top: 5px; left: 5px; z-index: 1; padding: 2px 5px; border-radius: 5px; color: #fff;
+        font: 800 9px/1.25 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .05em; background: rgba(0,0,0,.6); }
+      .badge[data-k="video"] { background: rgba(192,38,211,.9); }
+      .badge[data-k="image"] { background: rgba(37,99,235,.9); }
+      .badge[data-k="gif"] { background: rgba(13,148,136,.9); }
+      .badge[data-k="stack"] { background: rgba(234,88,12,.92); }
+      .num { position: absolute; left: 6px; bottom: 5px; z-index: 1; font: 750 13px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+        color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.8); font-variant-numeric: tabular-nums; }
+      .sz { position: absolute; right: 6px; bottom: 6px; z-index: 1; max-width: 58px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        font: 650 10.5px/1 system-ui, -apple-system, "Segoe UI", sans-serif; color: rgba(255,255,255,.92); text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+      .mark { position: absolute; top: 5px; right: 5px; z-index: 1; width: 18px; height: 18px; border-radius: 50%; display: none; place-items: center; color: #fff; }
+      .mark svg { width: 11px; height: 11px; }
+      .hov { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; opacity: 0; transition: opacity .12s ease; background: rgba(0,0,0,.35); }
+      .hov:empty { display: none; }
+      .hov svg { width: 22px; height: 22px; }
+      .cell:hover .hov { opacity: 1; }
+      .cring { position: absolute; inset: 0; z-index: 1; display: none; place-items: center; }
+      .cring i { width: 34px; height: 34px; border-radius: 50%; background: conic-gradient(#fff calc(var(--p, 0) * 1turn), rgba(255,255,255,.25) 0);
+        -webkit-mask: radial-gradient(circle, transparent 12px, #000 13px); mask: radial-gradient(circle, transparent 12px, #000 13px); }
+      .cell[data-state="saved"] { box-shadow: inset 0 0 0 2px #22c55e; }
+      .cell[data-state="saved"] .num { color: #4ade80; }
+      .cell[data-state="saved"] .mark { display: grid; background: #16a34a; }
+      .cell[data-state="error"] { box-shadow: inset 0 0 0 2px #ef4444; }
+      .cell[data-state="error"] .num { color: #f87171; }
+      .cell[data-state="error"] .mark { display: grid; background: #dc2626; }
+      .cell[data-state="error"] img { filter: grayscale(.6) brightness(.8); }
+      .cell[data-state="busy"] { cursor: progress; }
+      .cell[data-state="busy"] img { filter: brightness(.45); }
+      .cell[data-state="busy"] .cring { display: grid; }
+      .cell[data-state="busy"] .hov { display: none; }
+      @keyframes gin { from { opacity: 0; transform: translateY(4px) scale(.97); } to { opacity: 1; transform: none; } }
+      @keyframes cin { from { opacity: 0; transform: scale(.85); } to { opacity: 1; transform: none; } }
+      /* marks and always-on buttons over the feed */
+      .layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483640; }
+      .frame { position: fixed; border-radius: 8px; pointer-events: none; display: none; }
+      .frame[data-state="saved"] { display: block; box-shadow: inset 0 0 0 3px #22c55e; background: rgba(0,0,0,.28); }
+      .frame[data-state="error"] { display: block; box-shadow: inset 0 0 0 3px #ef4444; }
+      .frame[data-state="busy"] { display: block; box-shadow: inset 0 0 0 3px #3b82f6; }
+      .frame .fm { position: absolute; top: 8px; right: 8px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: #fff; }
+      .frame[data-state="saved"] .fm { background: #16a34a; } .frame[data-state="error"] .fm { background: #dc2626; } .frame[data-state="busy"] .fm { display: none; }
+      .frame .fm svg { width: 13px; height: 13px; }
+      .pb { position: fixed; pointer-events: auto; display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px 4px 7px; border: 0; border-radius: 999px;
+        cursor: pointer; color: #fff; background: rgba(15,15,20,.8); font: 650 11.5px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+        font-variant-numeric: tabular-nums; white-space: nowrap; box-shadow: 0 1px 4px rgba(0,0,0,.4), inset 0 0 0 1px rgba(255,255,255,.14); transition: background .15s, transform .1s; }
+      .pb[hidden] { display: none; }
+      .pb:hover { background: ${ACCENT}; }
+      .pb:active { transform: scale(.95); }
+      .pb svg { width: 13px; height: 13px; flex: none; }
+      .pb[data-state="saved"] { background: rgba(22,163,74,.9); }
+      .pb[data-state="error"] { background: rgba(220,38,38,.9); }
+      .pb[data-state="busy"] { background: rgba(37,99,235,.9); cursor: progress; }
+    `;
+
+    function mount() {
+      if (host) return;
+      host = document.createElement('rdmd-page');
+      sh = host.attachShadow({ mode: 'closed' });
+      sh.innerHTML = `<style>${CSS}</style><div class="layer"></div><div class="wrap" hidden>` +
+        `<div class="panel" role="dialog" aria-label="Posts on this page" hidden><div class="ph"><span>Posts on this page</span><small class="ps"></small></div>` +
+        `<div class="list"><div class="cells" role="list"></div></div></div>` +
+        `<div class="bar"><button type="button" class="main"></button><button type="button" class="more" aria-haspopup="dialog" aria-expanded="false" title="Show every post on this page" aria-label="Show every post on this page">…</button></div></div>`;
+      layer = sh.querySelector('.layer');
+      fab = sh.querySelector('.main');
+      moreBtn = sh.querySelector('.more');
+      panel = sh.querySelector('.panel');
+      fab.addEventListener('click', () => { if (fab.dataset.state !== 'busy') downloadPage(); });
+      // Hovering "…" opens the grid; it closes shortly after the mouse leaves both. A click on "…"
+      // or inside the grid keeps it open (until "…", Escape or a click elsewhere).
+      let hoverOpen = false, hoverTimer = 0;
+      moreBtn.addEventListener('click', () => {
+        if (panelOpen && hoverOpen) { hoverOpen = false; return; }
+        hoverOpen = false;
+        setPanel(!panelOpen);
+      });
+      const enter = (e) => {
+        if (e.pointerType !== 'mouse') return;
+        clearTimeout(hoverTimer);
+        if (!panelOpen && e.currentTarget === moreBtn) hoverTimer = setTimeout(() => { hoverOpen = true; setPanel(true); }, 150);
+      };
+      const leave = (e) => {
+        if (e.pointerType !== 'mouse') return;
+        clearTimeout(hoverTimer);
+        if (panelOpen && hoverOpen) hoverTimer = setTimeout(() => { if (hoverOpen) { hoverOpen = false; setPanel(false); } }, 400);
+      };
+      for (const el of [moreBtn, panel]) { el.addEventListener('pointerenter', enter); el.addEventListener('pointerleave', leave); }
+      panel.addEventListener('click', () => { hoverOpen = false; });
+      const cellId = (e) => e.target.closest('.cell')?.dataset.id;
+      panel.querySelector('.cells').addEventListener('click', (e) => { const id = cellId(e); if (id) downloadPost(id, 'grid'); });
+      panel.querySelector('.cells').addEventListener('contextmenu', (e) => { const id = cellId(e); if (id) { e.preventDefault(); locate(id); } });
+      layer.addEventListener('click', (e) => { const b = e.target.closest('.pb'); if (b) { e.preventDefault(); e.stopPropagation(); downloadPost(b.dataset.id, 'pill'); } });
+      document.addEventListener('pointerdown', (e) => { if (panelOpen && !e.composedPath().includes(host)) setPanel(false); }, true);
+      document.addEventListener('keydown', (e) => { if (panelOpen && e.key === 'Escape') setPanel(false); }, true);
+      document.documentElement.appendChild(host);
+    }
+    function setPanel(open) {
+      panelOpen = open;
+      panel.hidden = !open;
+      moreBtn.setAttribute('aria-expanded', String(open));
+      if (open) { panelSig = ''; renderPanel(); }
+    }
+    function locate(id) {
+      const el = posts.get(id);
+      if (!el?.isConnected) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.style.outline = `3px solid ${ACCENT}`;
+      el.style.outlineOffset = '2px';
+      clearTimeout(el.__rdmdFlash);
+      el.__rdmdFlash = setTimeout(() => { el.style.outline = ''; el.style.outlineOffset = ''; }, 1400);
+    }
+
+    function renderFab() {
+      const wrap = sh.querySelector('.wrap');
+      const ids = isListing() ? mediaPosts() : [];
+      const pendingPosts = isListing() ? [...posts.keys()].filter((id) => !postData(id)).length : 0;
+      wrap.hidden = ids.length + pendingPosts < 2;
+      if (wrap.hidden) { if (panelOpen) setPanel(false); return; }
+      const c = { total: 0, saved: 0, busy: 0, failed: 0 };
+      const z = { bytes: 0, known: 0, pending: pendingPosts, unknown: 0 };
+      let pctSum = 0;
+      for (const id of ids) {
+        const st = postState(id);
+        c.total++;
+        if (st.state === 'saved') c.saved++;
+        else if (st.state === 'busy') { c.busy++; pctSum += st.pct || 0; }
+        else { if (st.state === 'error') c.failed++; sumSizes(notSaved(st.items), z); }
+      }
+      const left = c.total - c.saved - c.busy;
+      let html, state, title;
+      if (c.busy) {
+        state = 'busy';
+        html = `${ICON.spin}Downloading… <small>${c.busy} post${c.busy > 1 ? 's' : ''} left · ${Math.round(pctSum / c.busy * 100)}%</small>`;
+        title = `${c.busy} post${c.busy > 1 ? 's' : ''} from this page downloading`;
+      } else if (!left && !pendingPosts) {
+        state = 'saved';
+        html = `${ICON.check}Page saved <small>${c.total} posts</small>`;
+        title = 'Every post with media on this page is already downloaded';
+      } else {
+        state = 'idle';
+        // "≥ 84 MB" and a small spinner while sizes are still coming in.
+        const note = (z.known ? ` · ${z.pending || z.unknown ? '≥ ' : ''}${fmtSize(z.bytes)}` : z.pending ? ' · adding up size' : '') + (z.pending ? '<i class="cnt"></i>' : '');
+        html = `${ICON.down}Download page <small>${left}${c.saved ? ` of ${c.total}` : ''} post${left === 1 && !c.saved ? '' : 's'}${note}</small>`;
+        title = `Download every post with media on this page not saved yet (${left})` + (c.saved ? `; ${c.saved} already saved` : '') + (c.failed ? `, retrying ${c.failed} that failed` : '') +
+          (z.pending ? `. Adding up sizes: ${z.known} known so far, so the total will still grow.` : z.unknown ? `. ${z.unknown} size${z.unknown > 1 ? 's' : ''} couldn't be found, so the real total is higher.` : z.known ? `. ${mbLong(z.bytes)} MB in total.` : '.') +
+          ' New posts are added as you scroll.';
+      }
+      fab.dataset.state = state;
+      fab.title = title;
+      const [, icon, txt] = /^(<svg[\s\S]*?<\/svg>)([\s\S]*)$/.exec(html);
+      if (fab.dataset.icon !== state) { fab.innerHTML = icon + '<span class="lab"></span>'; fab.dataset.icon = state; }
+      const lab = fab.querySelector('.lab');
+      if (lab.innerHTML !== txt) {
+        lab.innerHTML = txt;
+        for (const el of lab.querySelectorAll('.cnt')) el.style.animationDelay = `-${Date.now() % 800}ms`;
+      }
+    }
+
+    const BADGE = { video: 'VIDEO', image: 'IMAGE', gif: 'GIF' };
+    function renderPanel() {
+      if (!panelOpen) return;
+      const ids = mediaPosts();
+      const z = { bytes: 0, known: 0, pending: 0, unknown: 0 };
+      let nSaved = 0;
+      for (const id of ids) { sumSizes(postData(id).items, z); if (postState(id).state === 'saved') nSaved++; }
+      sh.querySelector('.ps').textContent = `${ids.length} post${ids.length === 1 ? '' : 's'}` + (nSaved ? ` · ${nSaved} saved` : '') +
+        (z.known ? ` · ${z.pending || z.unknown ? '≥ ' : ''}${fmtSize(z.bytes)}` : '');
+      const box = sh.querySelector('.cells');
+      const fit = Math.max(1, Math.floor((window.innerWidth - 60) / 94));
+      box.style.setProperty('--cols', Math.min(ids.length <= 4 ? ids.length : 4, fit) || 1);
+      const sig = ids.join('|');
+      if (sig !== panelSig) {
+        panelSig = sig;
+        box.textContent = '';
+        ids.forEach((id, i) => {
+          const data = postData(id);
+          const c = document.createElement('button');
+          c.type = 'button'; c.className = 'cell'; c.dataset.id = id;
+          c.setAttribute('role', 'listitem');
+          c.style.setProperty('--i', i);
+          const kind = data.items.length > 1 ? 'stack' : data.items[0].kind;
+          c.innerHTML = '<span class="phd"></span><span class="hov"></span><span class="cring"><i></i></span><span class="badge"></span><span class="mark"></span><span class="num"></span><span class="sz"></span>';
+          c.querySelector('.phd').innerHTML = ICON[kind] || ICON.image;
+          const src = data.meta.thumb || data.items[0].thumb;
+          if (src) {
+            const img = document.createElement('img');
+            img.loading = 'lazy'; img.decoding = 'async'; img.alt = ''; img.src = src;
+            img.addEventListener('error', () => img.remove(), { once: true });
+            c.prepend(img);
+          }
+          const b = c.querySelector('.badge');
+          b.dataset.k = kind;
+          b.textContent = kind === 'stack' ? `${data.items.length} ITEMS` : BADGE[kind] || 'FILE';
+          c.querySelector('.num').textContent = String(i + 1);
+          box.appendChild(c);
+        });
+      }
+      for (const c of box.children) {
+        const id = c.dataset.id;
+        const data = postData(id);
+        const st = postState(id);
+        const sig = st.state + (st.gone ? ':gone' : '');
+        if (c.dataset.sig !== sig) {
+          c.dataset.sig = sig;
+          c.dataset.state = st.state;
+          c.querySelector('.mark').innerHTML = st.state === 'error' ? ICON.cross : ICON.check;
+          c.querySelector('.hov').innerHTML = st.gone ? '' : st.state === 'error' ? ICON.retry : st.state === 'saved' ? ICON.open : ICON.down;
+        }
+        const pz = sumSizes(data.items);
+        let size = pz.known ? (pz.pending || pz.unknown ? '≥ ' : '') + fmtSize(pz.bytes) : '';
+        if (st.state === 'busy') { c.querySelector('.cring i').style.setProperty('--p', (st.pct || 0).toFixed(3)); size = `${Math.round((st.pct || 0) * 100)}%`; }
+        const szEl = c.querySelector('.sz');
+        if (szEl.textContent !== size) szEl.textContent = size;
+        const what = st.state === 'busy' ? 'Downloading…' : st.state === 'saved' ? 'Already downloaded. Click to open it.'
+          : st.gone ? `Not available anymore: ${st.reason}` : st.state === 'error' ? `Failed: ${st.reason || 'unknown error'}. Click to retry.`
+          : `Download ${data.items.length > 1 ? `all ${data.items.length} items` : `this ${KIND_WORD[data.items[0].kind] || 'post'}`}` + sizeSentence(pz);
+        const title = `${data.meta.title || 'Post'}${data.meta.subreddit ? ` · r/${data.meta.subreddit}` : ''}\n${what}\nRight-click: show it on the page`;
+        if (c.title !== title) { c.title = title; c.setAttribute('aria-label', title); }
+      }
+    }
+
+    // ---------------------------------------------------------------- marks and always-on buttons
+    // Drawn in one layer over the page and moved with the posts while scrolling.
+    let placeRaf = 0;
+    const schedulePlace = () => { if (!placeRaf) placeRaf = requestAnimationFrame(place); };
+    function wantLayer() { return !!(settings.markSaved || settings.alwaysShowButton); }
+    function renderMarks() {
+      if (!wantLayer()) { for (const m of marks.values()) { m.frame.remove(); m.btn.remove(); } marks.clear(); return; }
+      for (const [id, m] of marks) if (!posts.has(id)) { m.frame.remove(); m.btn.remove(); marks.delete(id); }
+      for (const id of posts.keys()) {
+        const data = postData(id);
+        if (!data?.items.length) continue;
+        let m = marks.get(id);
+        if (!m) {
+          m = { frame: document.createElement('div'), btn: document.createElement('button') };
+          m.frame.className = 'frame'; m.frame.innerHTML = '<span class="fm"></span>';
+          m.btn.type = 'button'; m.btn.className = 'pb'; m.btn.dataset.id = id;
+          m.btn.innerHTML = '<i class="ic" style="display:contents"></i><span class="lb"></span>';
+          layer.append(m.frame, m.btn);
+          marks.set(id, m);
+        }
+        const st = postState(id);
+        const fs = settings.markSaved ? st.state : 'idle';
+        if (m.frame.dataset.state !== fs) { m.frame.dataset.state = fs; m.frame.querySelector('.fm').innerHTML = fs === 'error' ? ICON.cross : ICON.check; }
+        // the button: like the hover button
+        const many = data.items.length > 1;
+        const pz = sumSizes(notSaved(data.items));
+        const size = pz.known ? ` · ${pz.pending || pz.unknown ? '≥ ' : ''}${fmtSize(pz.bytes)}` : '';
+        let label, title, icon = st.state;
+        if (st.state === 'busy') { label = `${Math.round((st.pct || 0) * 100)}%`; title = 'Downloading…'; icon = 'busy'; }
+        else if (st.state === 'saved') { label = 'Saved'; title = 'Already downloaded. Click to open it.'; }
+        else if (st.state === 'error' && st.gone) { label = 'Removed'; title = `Not available anymore: ${st.reason}`; }
+        else if (st.state === 'error') { label = 'Retry'; title = `Failed: ${st.reason || 'unknown error'}. Click to retry.`; }
+        else { icon = many ? 'stack' : data.items[0].kind; label = (many ? `All ${data.items.length}` : KIND_LABEL[data.items[0].kind] || 'Media') + size; title = `Download ${many ? `all ${data.items.length} items` : `this ${KIND_WORD[data.items[0].kind] || 'post'}`}` + sizeSentence(pz); }
+        m.btn.dataset.state = st.state;
+        const ih = icon === 'busy' ? ICON.spin : icon === 'saved' ? ICON.check : icon === 'error' ? ICON.retry : ICON[icon] || ICON.image;
+        if (m.btn.dataset.icon !== icon) { m.btn.querySelector('.ic').innerHTML = ih; m.btn.dataset.icon = icon; }
+        const lb = m.btn.querySelector('.lb');
+        if (lb.textContent !== label) lb.textContent = label;
+        if (m.btn.title !== title) { m.btn.title = title; m.btn.setAttribute('aria-label', title); }
+      }
+      schedulePlace();
+    }
+    function place() {
+      placeRaf = 0;
+      if (dead || !marks.size) return;
+      const vh = window.innerHeight, vw = window.innerWidth;
+      const right = settings.hoverCorner === 'top-right';
+      for (const [id, m] of marks) {
+        const post = posts.get(id);
+        const media = post && findMediaEl(post);
+        const r = media?.getBoundingClientRect();
+        const on = r && r.bottom > 0 && r.top < vh && r.width > 40 && r.height > 40;
+        const showFrame = on && m.frame.dataset.state !== 'idle';
+        m.frame.style.display = showFrame ? '' : 'none';
+        if (showFrame) Object.assign(m.frame.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+        // The always-on button sits in the bottom corner; the hover button takes over on the hovered post.
+        const showBtn = on && settings.alwaysShowButton && !(cur && cur.post === post && ui.pill.visible);
+        m.btn.hidden = !showBtn;
+        if (showBtn) {
+          const y = Math.min(r.bottom, vh) - 32;
+          m.btn.style.top = Math.max(r.top + 6, y) + 'px';
+          if (right) { m.btn.style.left = ''; m.btn.style.right = Math.max(6, vw - r.right + 8) + 'px'; }
+          else { m.btn.style.right = ''; m.btn.style.left = r.left + 8 + 'px'; }
+        }
+      }
+    }
+    window.addEventListener('scroll', schedulePlace, { capture: true, passive: true });
+    window.addEventListener('resize', schedulePlace, { passive: true });
+    const placeTimer = setInterval(() => { if (marks.size) schedulePlace(); }, 700); // layout changes without scrolling
+
+    // ---------------------------------------------------------------- render
+    function render() {
+      if (dead || !host) return;
+      renderFab();
+      renderPanel();
+      renderMarks();
+    }
+
+    function start() {
+      if (dead) return;
+      mount();
+      scan();
+      mo.observe(document.body || document.documentElement, { childList: true, subtree: true });
+    }
+
+    return {
+      start, render, jobDone,
+      destroy() { mo.disconnect(); clearInterval(placeTimer); host?.remove(); host = null; },
+    };
+  })();
 
   // ================================================================ context menu
 
@@ -639,8 +1216,9 @@
     send({ type: 'menuState', single, all });
   }
 
-  window.addEventListener('mousedown', (e) => { if (e.button === 2) prepareContext(e); }, true);
+  window.addEventListener('mousedown', (e) => { if (e.button === 2 && !dead) prepareContext(e); }, true);
   window.addEventListener('contextmenu', (e) => {
+    if (dead) return;
     if (!lastCtx || Date.now() - lastCtx.t > 800) prepareContext(e); // keyboard menu key / Shift+F10
     // Over media, keep page scripts from swallowing the native menu (and with it our entries).
     if (lastCtx && !e.shiftKey) e.stopImmediatePropagation();
@@ -677,9 +1255,12 @@
     return true;
   }
 
+  RMD.getSettings().then((s) => { settings = s; pageUi.start(); });
+
   // ================================================================ messages
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (dead) return;
     if (msg?.type === 'job') onJobEvent(msg);
     else if (msg?.type === 'menuClick') {
       onMenuClick(msg).then((handled) => sendResponse({ handled }), () => sendResponse({ handled: false }));

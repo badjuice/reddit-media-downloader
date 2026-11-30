@@ -1,11 +1,11 @@
 /* Popup download manager. Colours and shared components live in ../shared/theme.css. */
-html, body { width: 390px; }
+html, body { width: 460px; }
 body { display: flex; flex-direction: column; max-height: 580px; min-height: 300px; font-size: 13px; }
 
 .ph { display: flex; align-items: center; gap: 8px; padding: 12px 12px 10px 14px; background: var(--card); border-bottom: 1px solid var(--line); }
 .ph img { border-radius: 8px; }
 .ph-t { flex: 1; min-width: 0; }
-.ph-t b { display: block; font-size: 14px; letter-spacing: -.01em; }
+.ph-t b { display: block; font-size: 14px; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ph-t span { display: block; font: 600 11px ui-monospace, Consolas, monospace; color: var(--muted); }
 
 .tabs { display: flex; gap: 4px; padding: 8px 10px 0; background: var(--card); border-bottom: 1px solid var(--line); }
@@ -17,6 +17,12 @@ body { display: flex; flex-direction: column; max-height: 580px; min-height: 300
 .tabs button[data-tab="active"].live .dot { animation: blink 1.2s ease-in-out infinite; }
 @keyframes blink { 50% { opacity: .25; } }
 
+.problem { display: flex; align-items: flex-start; gap: 8px; margin: 8px 10px 0; padding: 9px 10px; border-radius: 10px; font-size: 12px; line-height: 1.4;
+  color: var(--text); background: color-mix(in srgb, var(--red) 12%, transparent); border: 1px solid color-mix(in srgb, var(--red) 40%, var(--line)); }
+.problem svg { width: 16px; height: 16px; flex: none; color: var(--red); margin-top: 1px; }
+.problem span { flex: 1; }
+.problem .x { border: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px; }
+.problem .x:hover { color: var(--text); }
 .bar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; }
 .bar:empty { display: none; }
 .bar input { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--field); color: var(--text); font: inherit; outline: none; }
@@ -71,3 +77,13 @@ a.tt:hover { color: var(--orange); }
 .mini input:checked + .sw::after { transform: translateX(13px); }
 .mini input:focus-visible + .sw { outline: 2px solid var(--tone); outline-offset: 2px; }
 
+
+/* Only the list scrolls: header, tabs, notices and footer stay in place. The list's scrollbar is
+   always shown (a styled scrollbar isn't replaced by the browser's auto-hiding overlay one). */
+html, body { overflow: hidden; }
+body > :not(.list) { flex: none; }
+.list { flex: 1 1 auto; overflow-y: scroll; overscroll-behavior: contain; padding-right: 2px; }
+.list::-webkit-scrollbar { width: 10px; }
+.list::-webkit-scrollbar-track { background: color-mix(in srgb, var(--line) 70%, transparent); border-radius: 99px; margin: 4px 0; }
+.list::-webkit-scrollbar-thumb { min-height: 32px; border-radius: 99px; border: 2px solid transparent; background: color-mix(in srgb, var(--muted) 75%, transparent) padding-box; }
+.list::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }

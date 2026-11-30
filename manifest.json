@@ -2,11 +2,11 @@
   "manifest_version": 3,
   "name": "Reddit Media Downloader",
   "short_name": "RMD",
-  "version": "0.3.8",
+  "version": "0.3.20",
   "homepage_url": "https://github.com/badjuice/reddit-media-downloader",
   "description": "Download Reddit videos (with sound), GIFs, images, galleries and RedGIFs embeds. Hover button, right-click menu, no duplicates.",
   "minimum_chrome_version": "116",
-  "permissions": ["downloads", "downloads.ui", "contextMenus", "storage", "unlimitedStorage", "offscreen"],
+  "permissions": ["downloads", "downloads.ui", "downloads.open", "contextMenus", "storage", "unlimitedStorage", "offscreen", "scripting"],
   "host_permissions": [
     "*://*.reddit.com/*",
     "*://*.redd.it/*",
@@ -17,7 +17,7 @@
   "content_scripts": [
     {
       "matches": ["*://*.reddit.com/*"],
-      "js": ["src/shared/settings.js", "src/content/resolve.js", "src/content/ui.js", "src/content/reddit.js"],
+      "js": ["src/shared/settings.js", "src/shared/errors.js", "src/content/resolve.js", "src/content/ui.js", "src/content/reddit.js", "src/content/gifbar.js"],
       "run_at": "document_start"
     },
     {

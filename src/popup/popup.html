@@ -9,7 +9,7 @@
 <body>
   <header class="ph">
     <img src="../../icons/icon48.png" alt="" width="28" height="28">
-    <div class="ph-t"><b>Media Downloader</b><span id="ver"></span></div>
+    <div class="ph-t"><b>Reddit Media Downloader</b><span id="ver"></span></div>
     <button type="button" class="btn info" data-open="settings">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
       Open Settings
@@ -25,6 +25,11 @@
       <span class="dot"></span>Done <span class="pill-count" id="cDone"></span></button>
   </nav>
 
+  <div class="problem" id="problem" role="alert" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8v5"/><path d="M12 16.5h.01"/><path d="M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+    <span id="problemMsg"></span>
+    <button type="button" class="x" id="problemX" title="Dismiss" aria-label="Dismiss">×</button>
+  </div>
   <div class="bar" id="bar"></div>
   <ul class="list" id="list" role="tabpanel"></ul>
   <div class="empty" id="empty" hidden></div>
@@ -37,6 +42,7 @@
   </footer>
 
   <script src="../shared/settings.js"></script>
+  <script src="../shared/errors.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

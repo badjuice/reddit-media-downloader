@@ -1,5 +1,5 @@
 /* Service worker: context menu, download orchestration, duplicate history. */
-importScripts('shared/settings.js');
+importScripts('shared/settings.js', 'shared/errors.js');
 
 const MENU_SINGLE = 'rmd-single';
 const MENU_ALL = 'rmd-all';
@@ -9,7 +9,9 @@ const HKEY = (k) => 'h:' + k;
 
 // ------------------------------------------------------------------ setup
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  // Tabs opened before an install, reload or update don't get the page script by themselves.
+  if (reason === 'install' || reason === 'update') injectIntoOpenTabs();
   chrome.contextMenus.removeAll(() => {
     const base = { contexts: ['all'], documentUrlPatterns: MENU_PATTERNS, visible: false };
     chrome.contextMenus.create({ ...base, id: MENU_SINGLE, title: 'Download media' });
@@ -18,6 +20,64 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 // The toolbar button opens the popup download manager (src/popup).
+
+async function injectIntoOpenTabs() {
+  const cs = chrome.runtime.getManifest().content_scripts?.[0];
+  if (!cs) return;
+  const tabs = await chrome.tabs.query({ url: cs.matches }).catch(() => []);
+  for (const tab of tabs) {
+    if (tab.discarded || tab.status === 'unloaded') continue;
+    chrome.scripting.executeScript({ target: { tabId: tab.id }, files: cs.js }).catch(() => {});
+  }
+}
+
+// ------------------------------------------------------------------ toolbar badge
+// Red number while failed downloads wait in the popup (until retried or cleared), so they aren't
+// missed; otherwise a blue number while files are downloading; a short green check after a clean
+// finish. Counts follow the failed (f:) and in-progress (a:) records as they change.
+const badge = { failed: 0, active: 0, flash: false };
+function drawBadge() {
+  const n = (x) => (x > 99 ? '99+' : String(x));
+  let text = '', color = '#16a34a';
+  if (badge.failed) { text = n(badge.failed); color = '#dc2626'; }
+  else if (badge.active) { text = n(badge.active); color = '#2563eb'; }
+  else if (badge.flash) text = '✓';
+  const parts = [chrome.runtime.getManifest().name];
+  if (badge.active) parts.push(`${badge.active} downloading`);
+  if (badge.failed) parts.push(`${badge.failed} failed: open to retry`);
+  chrome.action.setBadgeBackgroundColor({ color }).catch(() => {});
+  chrome.action.setBadgeText({ text }).catch(() => {});
+  chrome.action.setTitle({ title: parts.join(' · ') }).catch(() => {});
+}
+async function initBadge() {
+  try {
+    const [loc, ses] = await Promise.all([chrome.storage.local.get(null), chrome.storage.session.get(null)]);
+    badge.failed = Object.keys(loc).filter((k) => k.startsWith('f:')).length;
+    badge.active = Object.keys(ses).filter((k) => k.startsWith('a:')).length;
+  } catch { /* storage unavailable: leave the badge empty */ }
+  drawBadge();
+}
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area !== 'local' && area !== 'session') return;
+  const [prefix, field] = area === 'local' ? ['f:', 'failed'] : ['a:', 'active'];
+  let d = 0;
+  for (const [k, v] of Object.entries(ch)) {
+    if (!k.startsWith(prefix)) continue;
+    if (v.newValue !== undefined && v.oldValue === undefined) d++;
+    else if (v.newValue === undefined && v.oldValue !== undefined) d--;
+  }
+  if (!d) return;
+  badge[field] = Math.max(0, badge[field] + d);
+  drawBadge();
+});
+initBadge();
+
+// A file path on disk as a file:// address (a Windows "C:\x\y z.jpg" or POSIX "/x/y z.jpg" path).
+function fileUrl(path) {
+  const parts = String(path).split(/[\\/]+/);
+  const enc = parts.map((p, i) => (i === 0 && /^[A-Za-z]:$/.test(p) ? p : encodeURIComponent(p)));
+  return 'file:///' + enc.filter((p, i) => p || i > 0).join('/').replace(/^\/+/, '');
+}
 
 // ------------------------------------------------------------------ helpers
 
@@ -30,8 +90,33 @@ async function getHistory(key) {
   const r = await chrome.storage.local.get(HKEY(key));
   return r[HKEY(key)] || null;
 }
-const setHistory = (key, v) => chrome.storage.local.set({ [HKEY(key)]: v });
-const delHistory = (key) => chrome.storage.local.remove(HKEY(key));
+// Storage writes never throw: a failure (e.g. the disk is full) is reported instead.
+const setHistory = (key, v) => chrome.storage.local.set({ [HKEY(key)]: v }).catch(noteError);
+const delHistory = (key) => chrome.storage.local.remove(HKEY(key)).catch(noteError);
+
+// ------------------------------------------------------------------ problems & errors
+// Problems that affect every download (a full disk) are shown as a banner in the popup.
+// Nothing is left as an "Uncaught (in promise)" error: it's logged and, if it matters, reported.
+
+let diskFullAt = 0; // when a download last failed because the disk is full
+function reportProblem(kind, msg) {
+  chrome.storage.session.set({ problem: { kind, msg, t: Date.now() } }).catch(() => {});
+}
+function clearProblem(kind) {
+  chrome.storage.session.get('problem').then((r) => {
+    if (r.problem?.kind === kind) chrome.storage.session.remove('problem').catch(() => {});
+  }).catch(() => {});
+}
+function noteError(e) {
+  console.warn('[downloader]', e);
+  if (RMD.errors.isDiskFull(e) || /IO error|FILE_ERROR/i.test(String(e?.message || e))) {
+    diskFullAt = Date.now();
+    reportProblem('disk', RMD.errors.DISK_FULL);
+  }
+}
+self.addEventListener('unhandledrejection', (ev) => { ev.preventDefault(); noteError(ev.reason); });
+self.addEventListener('error', (ev) => { noteError(ev.error || ev.message); });
+
 
 function sanitize(s, max = 120) {
   s = String(s ?? '')
@@ -87,7 +172,7 @@ async function redgifsToken(force) {
   const r = await fetch('https://api.redgifs.com/v2/auth/temporary');
   if (!r.ok) throw new Error(`RedGIFs auth failed (HTTP ${r.status})`);
   const { token } = await r.json();
-  await chrome.storage.session.set({ rgTok: { token, exp: Date.now() + 12 * 3600e3 } });
+  await chrome.storage.session.set({ rgTok: { token, exp: Date.now() + 12 * 3600e3 } }).catch(noteError);
   return token;
 }
 
@@ -174,6 +259,38 @@ const FKEY = (k) => 'f:' + k;
 const activeMeta = new Map(); // key -> record mirrored to storage.session
 const cancelReq = new Set(); // keys the user asked to cancel before their download started
 
+// How many files download at the same time (setting "Downloads at once", 1-5). A file holds its
+// slot from the moment it starts until it is saved, fails or is skipped; the rest wait in order.
+let maxSlots = 2, slotsUsed = 0;
+const slotWaiters = []; // {key, start, stop}
+const slotHeld = new Set(); // keys holding a slot
+const slotLimit = (v) => Math.min(5, Math.max(1, Number(v) || 2));
+RMD.getSettings().then((s) => { maxSlots = slotLimit(s.maxDownloads); });
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === 'sync' && 'maxDownloads' in ch) { maxSlots = slotLimit(ch.maxDownloads.newValue); pumpSlots(); }
+});
+function pumpSlots() {
+  while (slotsUsed < maxSlots && slotWaiters.length) { slotsUsed++; slotWaiters.shift().start(); }
+}
+function acquireSlot(key) {
+  return new Promise((resolve, reject) => {
+    slotWaiters.push({ key, start: () => { slotHeld.add(key); resolve(); }, stop: reject });
+    pumpSlots();
+  });
+}
+// Cancel a file still waiting for its turn. Returns true if it was waiting.
+function cancelWaiting(key) {
+  const i = slotWaiters.findIndex((w) => w.key === key);
+  if (i < 0) return false;
+  slotWaiters.splice(i, 1)[0].stop(new Error('Canceled'));
+  return true;
+}
+function releaseSlot(key) {
+  if (!slotHeld.delete(key)) return;
+  slotsUsed = Math.max(0, slotsUsed - 1);
+  pumpSlots();
+}
+
 function itemRecord(job, item) {
   const p = job.post;
   return {
@@ -187,8 +304,8 @@ async function trackStart(job, item, dlIds = []) {
   const rec = { ...itemRecord(job, item), pct: 0, stage: 'Preparing', w: 0, item, postMeta: job.post, dlIds: [...dlIds] };
   activeMeta.set(item.key, rec);
   await Promise.all([
-    chrome.storage.session.set({ [AKEY(item.key)]: rec }),
-    chrome.storage.local.remove(FKEY(item.key)),
+    chrome.storage.session.set({ [AKEY(item.key)]: rec }).catch(noteError),
+    chrome.storage.local.remove(FKEY(item.key)).catch(noteError),
   ]);
 }
 
@@ -226,7 +343,7 @@ async function trackEnd(job, key, status, extra = {}) {
         ...itemRecord(job, item), t: Date.now(), reason: extra.reason || 'Unknown error', item, postMeta: job.post,
         dlIds: live?.dlIds || job.dlIds || [], file: extra.file || live?.file || null,
       },
-    });
+    }).catch(noteError);
   }
 }
 
@@ -237,6 +354,7 @@ function emit(job, payload) {
 }
 
 function finishItem(job, key, status, extra = {}) {
+  releaseSlot(key);
   if (job.results.has(key)) return;
   job.results.set(key, status);
   inflight.delete(key);
@@ -246,10 +364,9 @@ function finishItem(job, key, status, extra = {}) {
     const sum = { done: 0, skipped: 0, failed: 0 };
     for (const s of job.results.values()) sum[s === 'done' ? 'done' : s === 'skipped' ? 'skipped' : 'failed']++;
     emit(job, { state: 'end', summary: sum });
-    if (job.silent) {
-      chrome.action.setBadgeBackgroundColor({ color: sum.failed ? '#dc2626' : '#16a34a' });
-      chrome.action.setBadgeText({ text: sum.failed ? '!' : '✓' });
-      setTimeout(() => chrome.action.setBadgeText({ text: '' }), 4000);
+    if (!sum.failed && sum.done) { // a short green check after a clean finish
+      badge.flash = true; drawBadge();
+      setTimeout(() => { badge.flash = false; drawBadge(); }, 4000);
     }
     jobs.delete(job.id);
   }
@@ -352,6 +469,65 @@ async function firstAvailable(cands) {
   throw new Error(`No working file URL (tried ${statuses.length}: ${statuses[0]}${statuses.length > 1 ? ', …' : ''})`);
 }
 
+// File size without downloading anything: the server's headers only. Used for the sizes shown on
+// the buttons before a download. A v.redd.it video is its best video stream plus its sound, as
+// listed in the post's DASH playlist; a RedGIFs video is its HD file.
+const sizeCache = new Map(); // url -> bytes
+async function headSize(url) {
+  if (sizeCache.has(url)) return sizeCache.get(url);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let r = await fetch(url, { method: 'HEAD', credentials: 'omit' });
+    if (r.status === 405 || r.status === 403) r = await fetch(url, { credentials: 'omit', headers: { range: 'bytes=0-0' } });
+    if ([429, 502, 503, 504].includes(r.status)) { await new Promise((res) => setTimeout(res, 2000 * (attempt + 1))); continue; }
+    const type = r.headers.get('content-type') || '';
+    if (!r.ok || type.startsWith('text/html')) return null;
+    const range = /\/(\d+)$/.exec(r.headers.get('content-range') || '');
+    const n = range ? Number(range[1]) : Number(r.headers.get('content-length')) || 0;
+    r.body?.cancel?.().catch(() => {});
+    if (n > 0) sizeCache.set(url, n);
+    return n || null;
+  }
+  return null;
+}
+async function vredditSize(item) {
+  const base = `https://v.redd.it/${item.vid}/`;
+  const mpdUrl = item.dashUrl || base + 'DASHPlaylist.mpd';
+  const r = await fetch(mpdUrl, { credentials: 'omit' });
+  if (!r.ok) return item.fallbackUrl ? headSize(item.fallbackUrl) : null;
+  const xml = await r.text();
+  // Pick the representation with the highest bandwidth of each kind (as the download does).
+  const best = { video: null, audio: null };
+  for (const set of xml.split(/<AdaptationSet\b/).slice(1)) {
+    const kind = /contentType="audio"|mimeType="audio|audio/i.test(set.slice(0, 300)) ? 'audio' : 'video';
+    for (const rep of set.split(/<Representation\b/).slice(1)) {
+      const bw = Number(/bandwidth="(\d+)"/.exec(rep)?.[1]) || 0;
+      const file = /<BaseURL>([^<]+)<\/BaseURL>/.exec(rep)?.[1];
+      if (file && (!best[kind] || bw > best[kind].bw)) best[kind] = { bw, url: new URL(file.trim(), mpdUrl).href };
+    }
+  }
+  if (!best.video) return item.fallbackUrl ? headSize(item.fallbackUrl) : null;
+  const [v, a] = await Promise.all([headSize(best.video.url), best.audio && item.hasAudio !== false ? headSize(best.audio.url).catch(() => 0) : 0]);
+  return v ? v + (a || 0) : null;
+}
+async function itemSizeNow(item) {
+  if (item.source === 'vreddit') return vredditSize(item);
+  if (item.source === 'redgifs') return headSize(await redgifsUrl(item.rgId));
+  const cands = item.urls?.length ? item.urls : [{ url: item.url }];
+  for (const c of cands) {
+    const n = await headSize(c.url).catch(() => null);
+    if (n) return n;
+  }
+  return null;
+}
+// Size checks run 4 at a time: a whole page of them is otherwise hundreds of requests at once.
+let sizeRunning = 0;
+const sizeWaiting = [];
+async function itemSize(item) {
+  if (sizeRunning >= 4) await new Promise((r) => sizeWaiting.push(r));
+  sizeRunning++;
+  try { return await itemSizeNow(item); } finally { sizeRunning--; sizeWaiting.shift()?.(); }
+}
+
 async function processItem(job, item) {
   const { settings, post } = job;
   const key = item.key;
@@ -397,7 +573,7 @@ async function processItem(job, item) {
     }
   } catch (e) {
     await delHistory(key);
-    finishItem(job, key, 'error', { reason: String(e?.message || e) });
+    finishItem(job, key, 'error', { reason: RMD.errors.friendly(e) });
   }
 }
 
@@ -405,7 +581,7 @@ async function runJob({ tabId, frameId, jobId, post, items, silent }) {
   const settings = await RMD.getSettings();
   const job = {
     id: jobId || crypto.randomUUID(),
-    tabId, frameId, post, settings, silent,
+    tabId, frameId, post, settings, silent, started: Date.now(),
     total: items.length,
     count: post.count || items.length,
     results: new Map(),
@@ -416,7 +592,20 @@ async function runJob({ tabId, frameId, jobId, post, items, silent }) {
     emit(job, { state: 'end', summary: { done: 0, skipped: 0, failed: 0 } });
     return;
   }
-  for (const item of items) await processItem(job, item);
+  for (const item of items) {
+    // The disk filled up during this job: don't try the rest, say why.
+    if (diskFullAt > job.started) { finishItem(job, item.key, 'error', { reason: RMD.errors.DISK_FULL }); continue; }
+    // Wait for a free download slot (in order), then start it and move on to the next file.
+    // Canceled while waiting: straight to the failed list, so it can be retried later.
+    try { await acquireSlot(item.key); } catch { finishItem(job, item.key, 'error', { reason: 'Canceled' }); continue; }
+    if (diskFullAt > job.started) { finishItem(job, item.key, 'error', { reason: RMD.errors.DISK_FULL }); continue; }
+    if (cancelReq.has(item.key)) { finishItem(job, item.key, 'error', { reason: 'Canceled' }); continue; }
+    processItem(job, item).catch((e) => {
+      noteError(e);
+      inflight.delete(item.key);
+      finishItem(job, item.key, 'error', { reason: RMD.errors.friendly(e) });
+    });
+  }
 }
 
 // Retry a failed direct download through the offscreen document (fetch -> blob),
@@ -429,13 +618,14 @@ async function retryViaBlob(a, filename) {
     await startDownload(job, { key }, res.url, filename, { blobUrl: res.url });
   } catch (e) {
     await delHistory(key);
-    finishItem(job, key, 'error', { reason: String(e?.message || e) });
+    finishItem(job, key, 'error', { reason: RMD.errors.friendly(e) });
   }
 }
 
 async function completeDownload(a, id) {
   active.delete(id);
   revokeBlob(a.blobUrl);
+  if (diskFullAt) { diskFullAt = 0; clearProblem('disk'); }
   const h = await getHistory(a.key);
   if (h) await setHistory(a.key, { ...h, downloadId: id, tDone: Date.now() });
   finishItem(a.job, a.key, 'done', { downloadId: id });
@@ -445,12 +635,13 @@ async function completeDownload(a, id) {
 
 async function failDownload(a, id, err) {
   active.delete(id);
+  if (err === 'FILE_NO_SPACE') { diskFullAt = Date.now(); reportProblem('disk', RMD.errors.DISK_FULL); }
   revokeBlob(a.blobUrl);
   const userCanceled = err === 'USER_CANCELED';
   const h = await getHistory(a.key);
   await delHistory(a.key);
   finishItem(a.job, a.key, 'error', {
-    reason: userCanceled ? 'Canceled' : `Download failed (${err})${a.retryUrl ? ' for ' + String(a.retryUrl).split('?')[0] : ''}`,
+    reason: userCanceled ? 'Canceled' : RMD.errors.downloadReason(err),
     file: h?.file,
   });
   offscreenMaybeClose();
@@ -469,6 +660,17 @@ chrome.downloads.onChanged.addListener(async (delta) => {
     await completeDownload(a, delta.id);
   } else if (state === 'interrupted') {
     const err = delta.error?.current || 'INTERRUPTED';
+    // A dropped connection: let the browser continue the file where it stopped, a few times.
+    if (/^NETWORK_|^SERVER_FAILED$/.test(err) && (a.resumes || 0) < 5) {
+      const [d] = await chrome.downloads.search({ id: delta.id });
+      if (d?.canResume) {
+        a.resumes = (a.resumes || 0) + 1;
+        setTimeout(() => {
+          chrome.downloads.resume(delta.id).catch(() => failDownload(a, delta.id, err));
+        }, 1500 * a.resumes);
+        return;
+      }
+    }
     if (err !== 'USER_CANCELED' && a.retryUrl && !a.retried) {
       active.delete(delta.id);
       const [d] = await chrome.downloads.search({ id: delta.id });
@@ -554,10 +756,10 @@ async function adoptDownload(id, state, err) {
       await adoptDownload(lastId, d.state);
     } else {
       const job = rebuildJob(rec);
-      if (!job) { await chrome.storage.session.remove(k); continue; }
+      if (!job) { await chrome.storage.session.remove(k).catch(noteError); continue; }
       inflight.add(rec.key);
       activeMeta.set(rec.key, { ...rec });
-      const reason = d ? `Download failed (${d.error || 'INTERRUPTED'})` : 'Interrupted: the extension was restarted before the download started';
+      const reason = d ? RMD.errors.downloadReason(d.error || 'INTERRUPTED') : 'Interrupted: the extension was restarted before the download started. Retry.';
       if (d) await failDownload({ job, key: rec.key }, lastId, d.error || 'INTERRUPTED');
       else { await delHistory(rec.key); finishItem(job, rec.key, 'error', { reason }); }
     }
@@ -626,13 +828,44 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       });
       return true;
     }
+    case 'gifBytes': {
+      // An animated GIF for the playback bar (src/content/gifbar.js): fetched here because the page
+      // may not be allowed to read files from other hosts. Sent back as base64.
+      (async () => {
+        const r = await fetch(msg.url, { credentials: 'omit' });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const MAX = 30 * 1048576;
+        if (Number(r.headers.get('content-length')) > MAX) throw new Error('too big');
+        const buf = new Uint8Array(await r.arrayBuffer());
+        if (buf.length > MAX) throw new Error('too big');
+        if (buf[0] !== 0x47 || buf[1] !== 0x49 || buf[2] !== 0x46) throw new Error('not a GIF');
+        let s = '';
+        for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+        return { b64: btoa(s) };
+      })().then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+      return true;
+    }
     case 'reveal': {
       getHistory(msg.key).then(async (h) => {
         if (h?.downloadId != null) {
           const [d] = await chrome.downloads.search({ id: h.downloadId });
           if (d && d.exists !== false && d.state === 'complete') {
+            // "Saved" buttons open the file: with the computer's own app if the browser allows it
+            // (it can refuse when the click didn't come straight from the user), else in a tab.
+            if (msg.open) {
+              try {
+                const p = chrome.downloads.open(h.downloadId);
+                if (p?.then) await p;
+                if (chrome.runtime.lastError) throw new Error(chrome.runtime.lastError.message);
+                return sendResponse({ ok: true, how: 'app' });
+              } catch { /* fall back to a browser tab */ }
+              try {
+                await chrome.tabs.create({ url: fileUrl(d.filename) });
+                return sendResponse({ ok: true, how: 'tab' });
+              } catch { /* fall back to the folder */ }
+            }
             chrome.downloads.show(h.downloadId);
-            return sendResponse({ ok: true });
+            return sendResponse({ ok: true, how: 'folder' });
           }
         }
         sendResponse({ ok: false, file: h?.file });
@@ -645,7 +878,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       chrome.storage.local.get(keys ? keys.map(FKEY) : null).then((all) => {
         const groups = new Map();
         for (const [k, v] of Object.entries(all)) {
-          if (!k.startsWith('f:') || !v?.item) continue;
+          if (!k.startsWith('f:') || !v?.item || RMD.errors.isPermanent(v.reason)) continue;
           const pid = v.postMeta?.id || v.post || v.key;
           if (!groups.has(pid)) groups.set(pid, { post: v.postMeta || { id: pid, title: v.title, subreddit: v.sub }, items: [] });
           groups.get(pid).items.push(v.item);
@@ -656,11 +889,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return true;
     }
     case 'cancel': {
-      const keys = msg.keys || [...activeMeta.keys()];
+      const keys = msg.keys || [...activeMeta.keys(), ...slotWaiters.map((w) => w.key)];
       for (const k of keys) {
         let found = false;
         for (const [id, a] of active) if (a.key === k) { chrome.downloads.cancel(id).catch(() => {}); found = true; }
-        if (!found) cancelReq.add(k);
+        if (!found && cancelWaiting(k)) found = true;
+        if (!found) {
+          // Still being fetched (a v.redd.it video being downloaded and merged): stop it now.
+          cancelReq.add(k);
+          for (const [reqId, r] of offscreenReqs) if (r.key === k) chrome.runtime.sendMessage({ target: 'offscreen', type: 'abort', reqId }).catch(() => {});
+        }
       }
       sendResponse({ ok: true });
       return;
@@ -668,11 +906,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'clearFailed': {
       const p = msg.keys ? Promise.resolve(msg.keys.map(FKEY))
         : chrome.storage.local.get(null).then((all) => Object.keys(all).filter((k) => k.startsWith('f:')));
-      p.then((ks) => chrome.storage.local.remove(ks)).then(() => sendResponse({ ok: true }));
+      p.then((ks) => chrome.storage.local.remove(ks)).then(() => sendResponse({ ok: true }), (e) => { noteError(e); sendResponse({ ok: false, error: RMD.errors.friendly(e) }); });
       return true;
     }
     case 'forget': {
       Promise.all(msg.keys.map(delHistory)).then(() => sendResponse({ ok: true }));
+      return true;
+    }
+    case 'size': {
+      itemSize(msg.item).then((size) => sendResponse({ size }), () => sendResponse({ size: null }));
       return true;
     }
     case 'offscreenProgress': {

@@ -31,7 +31,15 @@ svg { display: block; }
 .btn .ico { width: 16px; height: 16px; flex: none; }
 .btn[data-state="done"] .ico { animation: pop .35s cubic-bezier(.2, .9, .3, 1.4); }
 .btn[data-state="error"] .ico { animation: shake .4s ease; }
-.btn .lab { display: inline-block; text-align: center; }
+.btn .lab { display: inline-block; text-align: center; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+/* Smaller steps when the button is wider than the picture it sits on (see fit()). */
+.pill.c1 .btn { height: 25px; padding: 0 8px 0 6px; gap: 4px; font-size: 11.5px; }
+.pill.c1 .btn.icon-only { width: 25px; padding: 0; }
+.pill.c1 .btn .ico { width: 14px; height: 14px; }
+.pill.c2 { padding: 2px; }
+.pill.c2 .btn { height: 23px; padding: 0 6px 0 5px; gap: 3px; font-size: 10.5px; letter-spacing: 0; }
+.pill.c2 .btn.icon-only { width: 23px; padding: 0; }
+.pill.c2 .btn .ico { width: 13px; height: 13px; }
 .btn[data-id="more"][aria-expanded="true"] { background: rgba(255, 255, 255, .18); }
 .btn.icon-only { width: 28px; padding: 0; justify-content: center; }
 .sep { width: 1px; height: 16px; background: rgba(255, 255, 255, .18); flex: none; }
@@ -159,8 +167,15 @@ svg { display: block; }
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   let host, shadow, layer, pillEl, toastsEl, gridEl;
+  let destroyed = false;
+  function destroy() {
+    destroyed = true;
+    host?.remove();
+  }
   function mount() {
-    if (host?.isConnected) return;
+    // Once retired (extension reloaded), late calls from old timers draw into a box that is never
+    // put on the page, instead of failing.
+    if (host && (host.isConnected || destroyed)) return;
     host = document.createElement('rmd-ui');
     shadow = host.attachShadow({ mode: 'closed' });
     shadow.innerHTML = `<style>${CSS}</style><div class="layer"><div class="pill" role="toolbar" aria-label="Download media"></div><div class="grid" role="group" aria-label="Media in this post"><div class="g-head"><span class="g-title"></span><span class="g-sum"></span></div><div class="cells"></div></div><div class="toasts" role="status" aria-live="polite"></div></div>`;
@@ -200,7 +215,7 @@ svg { display: block; }
     for (const t of ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'dblclick', 'contextmenu']) {
       pillEl.addEventListener(t, (e) => e.stopPropagation());
     }
-    (document.body || document.documentElement).appendChild(host);
+    if (!destroyed) (document.body || document.documentElement).appendChild(host);
   }
 
   // ------------------------------------------------------------- pill
@@ -219,7 +234,36 @@ svg { display: block; }
         return (i ? '<span class="sep"></span>' : '') +
           `<button class="btn${b.label ? '' : ' icon-only'}" data-id="${esc(b.id)}" data-state="${esc(b.state)}" title="${esc(b.title || '')}" aria-label="${esc(b.title || b.label)}"${b.id === 'more' ? ` aria-expanded="${grid.open}"` : ''}>${icon}${b.label ? `<span class="lab"${b.minCh ? ` style="min-width:${b.minCh}ch"` : ''}>${esc(b.label)}</span>` : ''}</button>`;
       }).join('');
-      if (html !== this.lastHtml) { pillEl.innerHTML = html; this.lastHtml = html; }
+      if (html !== this.lastHtml) { pillEl.innerHTML = html; this.lastHtml = html; if (this.fitRect) this.fit(this.fitRect); }
+    },
+    // Keep the button inside the picture: smaller text and padding first, then "…" in the label.
+    fit(rect) {
+      this.fitRect = rect;
+      const avail = Math.max(60, rect.width - 20);
+      pillEl.classList.remove('c1', 'c2');
+      const labsAll = [...pillEl.querySelectorAll('.lab')];
+      for (const l of labsAll) {
+        l.style.maxWidth = '';
+        if ('min' in l.dataset) { l.style.minWidth = l.dataset.min; delete l.dataset.min; }
+        if ('full' in l.dataset) { l.textContent = l.dataset.full; delete l.dataset.full; }
+      }
+      if (pillEl.offsetWidth <= avail) return;
+      pillEl.classList.add('c1');
+      // The fixed label width (which stops the button jumping as numbers change) gives way first.
+      for (const l of labsAll) if (l.style.minWidth && l.style.minWidth !== '0px') { l.dataset.min = l.style.minWidth; l.style.minWidth = '0'; }
+      if (pillEl.offsetWidth <= avail) return;
+      // Drop the leading word ("Album · ", "Video · "): the icon already says it, the size stays.
+      for (const l of labsAll) {
+        const i = l.textContent.indexOf(' · ');
+        if (i > 0) { l.dataset.full = l.textContent; l.textContent = l.textContent.slice(i + 3); }
+      }
+      if (pillEl.offsetWidth <= avail) return;
+      pillEl.classList.replace('c1', 'c2');
+      if (pillEl.offsetWidth <= avail) return;
+      const over = pillEl.offsetWidth - avail;
+      if (over <= 0) return;
+      const labs = [...pillEl.querySelectorAll('.lab')].sort((a, b) => b.offsetWidth - a.offsetWidth);
+      if (labs[0]) labs[0].style.maxWidth = Math.max(24, labs[0].offsetWidth - over) + 'px';
     },
     place(rect, corner, topInset, animate) {
       if (!pillEl) return;
@@ -228,9 +272,10 @@ svg { display: block; }
         clearTimeout(this.glideT);
         this.glideT = setTimeout(() => { pillEl.style.transition = ''; }, 260);
       }
+      this.fit(rect);
       const w = pillEl.offsetWidth || 120;
       const h = pillEl.offsetHeight || 34;
-      const pad = 10;
+      const pad = 12; // a clear gap from the frame's edges, never flush against them
       const vw = document.documentElement.clientWidth;
       let x = corner === 'top-right' ? rect.right - w - pad : rect.left + pad;
       let y = Math.max(rect.top + pad, topInset + 8);
@@ -384,5 +429,5 @@ svg { display: block; }
     return api.update(opts);
   }
 
-  globalThis.RMD = Object.assign(globalThis.RMD || {}, { ui: { pill, grid, toast, mount } });
+  globalThis.RMD = Object.assign(globalThis.RMD || {}, { ui: { pill, grid, toast, mount, destroy } });
 })();

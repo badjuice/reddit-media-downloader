@@ -42,7 +42,7 @@ function renderPreview() {
 }
 
 function syncUi() {
-  for (const id of ['preventDuplicates', 'allowIfDeleted', 'hoverButton', 'saveAs']) $(id).checked = !!settings[id];
+  for (const id of ['preventDuplicates', 'allowIfDeleted', 'gifBar', 'hoverButton', 'alwaysShowButton', 'markSaved', 'saveAs']) $(id).checked = !!settings[id];
   $('allowIfDeleted').disabled = !settings.preventDuplicates;
   for (const seg of document.querySelectorAll('.seg')) {
     for (const b of seg.querySelectorAll('button')) b.setAttribute('aria-checked', String(settings[seg.dataset.key] === b.dataset.v));
@@ -87,7 +87,7 @@ async function init() {
     $('template').blur();
     save(patch);
   });
-  for (const id of ['preventDuplicates', 'allowIfDeleted', 'hoverButton', 'saveAs']) {
+  for (const id of ['preventDuplicates', 'allowIfDeleted', 'gifBar', 'hoverButton', 'alwaysShowButton', 'markSaved', 'saveAs']) {
     $(id).addEventListener('change', () => save({ [id]: $(id).checked }));
   }
   for (const seg of document.querySelectorAll('.seg')) {

@@ -12,7 +12,11 @@
     allowIfDeleted: true,
     saveAs: false,
     bubble: 'during', // browser download bubble: 'during' our downloads hidden, 'always' hidden, 'show'
+    gifBar: true, // playback bar on GIFs and GIF-like looping videos
     hoverButton: true,
+    alwaysShowButton: false, // a download button on every post's media, not only while hovering
+    markSaved: true, // frame posts already downloaded (green), failed (red) or downloading (blue)
+    maxDownloads: '2', // how many files download at the same time ('1'…'5')
     hoverCorner: 'top-left', // 'top-left' | 'top-right'
     maxTitle: 80,
   };
